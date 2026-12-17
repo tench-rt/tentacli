@@ -91,6 +91,39 @@ mod tests {
     use tokio::sync::RwLock;
 
     #[tokio::test]
+    async fn realm_queue_pauses_initialization_until_admission() {
+        let ctx = Arc::new(RwLock::new(CtxMap::default()));
+        let mut processor = InitProcessor::default();
+        let mut packet = Packet::default();
+        packet.set_opcode(PacketOpcode::U16(Opcode::SMSG_AUTH_RESPONSE));
+
+        // The first queue response includes billing details. Position updates do not.
+        for size in [16, 6] {
+            let mut body = vec![0; size];
+            body[0] = 0x1B;
+            body[size - 5] = 1;
+            packet.set_body(body);
+            let output = processor
+                .process(&mut packet, ctx.clone())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(matches!(&output[..], [HandlerOutput::Requests(r)]
+                if matches!(r[..], [Request::PauseInitialization])));
+        }
+
+        packet.set_body(vec![0x0C]);
+        let output = processor.process(&mut packet, ctx).await.unwrap().unwrap();
+        assert!(matches!(&output[..], [
+            HandlerOutput::Requests(r),
+            HandlerOutput::Packets(account),
+            HandlerOutput::Packets(characters),
+        ] if matches!(r[..], [Request::ResumeInitialization])
+            && matches!(account[0].metadata.opcode, PacketOpcode::U32(Opcode::CMSG_READY_FOR_ACCOUNT_DATA_TIMES))
+            && matches!(characters[0].metadata.opcode, PacketOpcode::U32(Opcode::CMSG_CHAR_ENUM))));
+    }
+
+    #[tokio::test]
     async fn auth_rejection_cannot_request_characters() {
         for (code, action) in [
             (0x1C, RecoveryAction::Stop),

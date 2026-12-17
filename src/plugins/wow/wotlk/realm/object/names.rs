@@ -225,7 +225,8 @@ impl ObjectNameRegistry {
         }
     }
 
-    pub(crate) fn schedule_for(&mut self, object: &Object) -> Vec<NameQueryRequest> {
+    #[cfg(test)]
+    fn schedule_for(&mut self, object: &Object) -> Vec<NameQueryRequest> {
         self.schedule_state(NameQuerySnapshot::from_object(object))
     }
 

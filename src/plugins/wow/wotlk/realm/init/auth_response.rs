@@ -50,12 +50,12 @@ impl PacketHandler for Handler {
                 super::super::PLUGIN_LABEL,
             )])]);
         };
-        match status(code) {
-            AuthResponse::Ok | AuthResponse::WaitQueue => Ok(vec![]),
-            _ => Ok(vec![HandlerOutput::Requests(vec![Request::Disconnect(
-                code.into(),
-            )])]),
-        }
+        let request = match status(code) {
+            AuthResponse::WaitQueue => Request::PauseInitialization,
+            AuthResponse::Ok => Request::ResumeInitialization,
+            _ => Request::Disconnect(code.into()),
+        };
+        Ok(vec![HandlerOutput::Requests(vec![request])])
     }
 }
 

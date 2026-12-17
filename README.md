@@ -102,8 +102,10 @@ reuses the last address. Shutdown cancels every label.
   Retry delays start at 2 s, double up to 60 s and vary downwards by up to 20%.
   The failure count resets after 60 s of stable operation.
 - With an initialization timeout, emit `Request::Ready` after the handshake. Waiting for
-  `Request::InitChoice` pauses this timeout. The optional read timeout applies to complete
-  packets after readiness, including on UDP.
+  `Request::InitChoice` pauses this timeout. For a protocol-specific wait, emit
+  `Request::PauseInitialization` and then `Request::ResumeInitialization` to continue
+  with the remaining time. Repeated pauses or resumes have no effect. The optional
+  read timeout applies to complete packets after readiness, including on UDP.
 - Emit `Request::Disconnect(code)` for a protocol failure. The code belongs to the plugin.
   `NetworkPlugin::recovery_action` selects `Stop`, `Retry`, `RetryAfter(duration)` or
   `RestartFrom(label)`. By default transient transport failures retry and protocol errors stop.
@@ -126,6 +128,7 @@ The WotLK plugin reauthenticates through `login` after a lost world connection.
 The optional `[reconnect]` section of [connection.toml](src/plugins/wow/wotlk/connection.toml)
 sets the limits for invalid proofs and accounts already online (three retries each),
 the database busy delay (60 s) and the initialization timeout (30 s).
+Time in the realm queue does not count toward the initialization timeout.
 Explicit credential and account restrictions stop retries. Replay disables automatic recovery.
 
 ## Doctor mode

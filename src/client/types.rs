@@ -67,6 +67,10 @@ impl<'de> Deserialize<'de> for ChoiceItems {
 
 #[non_exhaustive]
 pub enum Request {
+    /// Suspend the initialization timeout while the protocol requires a wait.
+    PauseInitialization,
+    /// Continue with the time remaining before the pause.
+    ResumeInitialization,
     /// Current session has finished its protocol handshake.
     Ready,
     /// End this session and ask its network plugin how to recover.

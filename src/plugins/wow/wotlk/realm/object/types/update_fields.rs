@@ -729,6 +729,11 @@ impl FieldValue {
         }
     }
 
+    /// Returns true if this field occupies no bytes in the values stream.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
     #[inline]
     pub fn is_array_like(&self) -> bool {
         matches!(
@@ -754,6 +759,16 @@ impl FieldValue {
 #[cfg(test)]
 mod merge_tests {
     use super::*;
+
+    #[test]
+    fn field_emptiness_depends_on_encoded_size() {
+        assert!(FieldValue::None.is_empty());
+        assert!(FieldValue::IntegerArray(vec![]).is_empty());
+        assert!(FieldValue::Custom(vec![FieldValue::None]).is_empty());
+        assert!(!FieldValue::Integer(0).is_empty());
+        assert!(!FieldValue::IntegerArray(vec![None]).is_empty());
+        assert!(!FieldValue::CustomArray(vec![vec![None]]).is_empty());
+    }
 
     #[test]
     fn partial_array_merges_preserve_missing_slots_for_every_array_variant() {
