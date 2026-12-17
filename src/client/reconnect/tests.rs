@@ -132,6 +132,8 @@ impl PacketHandler for Codec {
                     )])])
                 })),
             ),
+            PacketOpcode::U8(4) => Request::PauseInitialization,
+            PacketOpcode::U8(5) => Request::ResumeInitialization,
             PacketOpcode::U8(code) => Request::Disconnect(code.into()),
             _ => unreachable!(),
         };
@@ -308,6 +310,33 @@ async fn initialization_deadline_stops_at_ready() {
     second.write_all(&[1]).await.unwrap();
     assert!(
         timeout(Duration::from_millis(160), h.ends.recv())
+            .await
+            .is_err()
+    );
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn initialization_can_pause_until_admission_and_resume_once() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut p = policy();
+    p.initialization_timeout = Some(Duration::from_millis(150));
+    let mut h = Harness::start(listener.local_addr().unwrap().to_string(), p);
+    let mut stream = h.accept(&listener).await;
+
+    stream.write_all(&[4, 4]).await.unwrap();
+    assert!(
+        timeout(Duration::from_millis(250), h.ends.recv())
+            .await
+            .is_err()
+    );
+    stream.write_all(&[5, 5]).await.unwrap();
+    assert_eq!(h.end().await, DisconnectReason::InitializationTimeout);
+
+    let mut second = h.accept(&listener).await;
+    second.write_all(&[4, 1, 5]).await.unwrap();
+    assert!(
+        timeout(Duration::from_millis(250), h.ends.recv())
             .await
             .is_err()
     );

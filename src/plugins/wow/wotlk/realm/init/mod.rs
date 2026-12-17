@@ -62,6 +62,7 @@ impl Processor for InitProcessor {
         Ok(match opcode {
             Opcode::SMSG_AUTH_CHALLENGE => vec![Box::new(auth_challenge::Handler)],
             Opcode::SMSG_AUTH_RESPONSE => vec![
+                Box::new(auth_response::Handler),
                 Box::new(account_data_times::Handler),
                 Box::new(request_characters::Handler {
                     guid: self.guid.clone(),

@@ -67,6 +67,7 @@ async fn deadline(at: Option<Instant>) {
 pub struct Control<'a> {
     receiver: &'a mut Receiver<Echo>,
     initializing_until: Option<Instant>,
+    paused_remaining: Option<Duration>,
     ready_since: Option<Instant>,
 }
 
@@ -267,7 +268,12 @@ where
                     biased;
                     _ = shutdown.cancelled() => Err(AttemptError::Disconnected(DisconnectReason::Shutdown)),
                     result = async {
-                        let mut waiting = Control { receiver: &mut echo_rx, initializing_until: None, ready_since: None };
+                        let mut waiting = Control {
+                            receiver: &mut echo_rx,
+                            initializing_until: None,
+                            paused_remaining: None,
+                            ready_since: None,
+                        };
                         waiting.wait(connect).await?
                             .map_err(|_| AttemptError::Disconnected(DisconnectReason::ConnectTimeout))?
                             .map_err(|e| AttemptError::Disconnected(DisconnectReason::ConnectFailed(e.kind())))
@@ -411,6 +417,7 @@ where
             let mut control = Control {
                 receiver: &mut echo_rx,
                 initializing_until: policy.initialization_timeout.map(|t| now + t),
+                paused_remaining: None,
                 ready_since: policy.initialization_timeout.is_none().then_some(now),
             };
             let read = async {
@@ -598,8 +605,20 @@ where
                         update(&mut ctx);
                     }
                 }
+                Request::PauseInitialization => {
+                    if let Some(at) = control.initializing_until.take() {
+                        control.paused_remaining =
+                            Some(at.saturating_duration_since(Instant::now()));
+                    }
+                }
+                Request::ResumeInitialization => {
+                    if let Some(remaining) = control.paused_remaining.take() {
+                        control.initializing_until = Some(Instant::now() + remaining);
+                    }
+                }
                 Request::Ready => {
                     control.initializing_until = None;
+                    control.paused_remaining = None;
                     control.ready_since.get_or_insert_with(Instant::now);
                 }
                 Request::InitChoice(_, callback) if callback.is_some() => {
