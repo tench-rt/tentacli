@@ -22,6 +22,6 @@ impl PacketHandler for Handler {
         _: Arc<RwLock<CtxMap>>,
     ) -> anyhow::Result<Vec<HandlerOutput>> {
         let _ = Incoming::unpack(packet)?;
-        Ok(vec![])
+        Ok(vec![HandlerOutput::Requests(vec![Request::Ready])])
     }
 }

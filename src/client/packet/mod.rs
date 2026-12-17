@@ -8,7 +8,7 @@ pub mod fields;
 pub mod helpers;
 pub mod prelude;
 
-use crate::client::types::{CtxMap, HandlerOutput};
+use crate::client::types::{CtxMap, HandlerOutput, Request};
 
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -327,6 +327,12 @@ pub trait OutputBuilder: Send + Sync {
     async fn build(&mut self, context: Arc<RwLock<CtxMap>>) -> anyhow::Result<Vec<HandlerOutput>>;
 }
 
+tokio::task_local! {
+    // Each read task owns its continuation. Other labels and simultaneous
+    // clients can never resume this packet's handlers.
+    pub(crate) static PENDING_HANDLERS: std::cell::RefCell<Vec<Box<dyn PacketHandler>>>;
+}
+
 #[async_trait]
 pub trait Processor: Send + Sync {
     fn init(&mut self, _context: &mut CtxMap) -> anyhow::Result<()> {
@@ -360,9 +366,31 @@ pub trait Processor: Send + Sync {
     ) -> anyhow::Result<Option<Vec<HandlerOutput>>> {
         let mut all_outputs = Vec::new();
 
-        for handler in handlers {
-            let outputs = handler.handle(packet, context.clone()).await?;
+        for index in 0..handlers.len() {
+            let outputs = handlers[index].handle(packet, context.clone()).await?;
+            // A rejected handshake must not run the success handlers that follow.
+            let disconnect = outputs.iter().any(|output| {
+                matches!(output, HandlerOutput::Requests(requests)
+                    if requests.iter().any(|request| matches!(request, Request::Disconnect(_))))
+            });
+            let choice = outputs.iter().any(|output| {
+                matches!(output, HandlerOutput::Requests(requests)
+                    if requests.iter().any(|request| matches!(request, Request::InitChoice(_, Some(_)))))
+            });
             all_outputs.extend(outputs);
+            if disconnect {
+                break;
+            }
+            if choice
+                && index + 1 < handlers.len()
+                && PENDING_HANDLERS
+                    .try_with(|pending| {
+                        *pending.borrow_mut() = handlers.split_off(index + 1);
+                    })
+                    .is_ok()
+            {
+                break;
+            }
         }
 
         Ok(if all_outputs.is_empty() {
@@ -374,6 +402,16 @@ pub trait Processor: Send + Sync {
 }
 
 pub trait BytesRead: Send + Sync {
+    /// Return UnexpectedEof for partial frames. Override for custom framing errors.
+    fn is_incomplete(&self, error: &anyhow::Error) -> bool {
+        error
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|e| e.kind() == std::io::ErrorKind::UnexpectedEof)
+            || error
+                .downcast_ref::<binrw::Error>()
+                .is_some_and(binrw::Error::is_eof)
+    }
+
     fn read(&mut self, buffer: &mut [u8], context: &CtxMap) -> anyhow::Result<Packet>;
 }
 

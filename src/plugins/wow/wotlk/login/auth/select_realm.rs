@@ -68,12 +68,23 @@ impl PacketHandler for Handler {
                         Request::Drop(login::PLUGIN_LABEL),
                     ]),
                 ]);
+            } else {
+                outputs.push(HandlerOutput::Messages(vec![Message {
+                    msg_type: MsgType::Error,
+                    text: "No realm matches the configured selection".into(),
+                }]));
+                outputs.push(HandlerOutput::Requests(vec![Request::Drop(
+                    login::PLUGIN_LABEL,
+                )]));
             }
         } else {
             outputs.push(HandlerOutput::Requests(vec![Request::InitChoice(
                 ChoiceItems(items),
                 Some(Box::new(move |ids: Vec<usize>| {
-                    let selected = &realms[ids[0]];
+                    let selected = ids
+                        .first()
+                        .and_then(|i| realms.get(*i))
+                        .ok_or_else(|| anyhow::anyhow!("Invalid realm selection"))?;
                     let name: String = selected.name.to_string();
                     let address: String = selected.address.to_string();
                     let server_id: u8 = selected.server_id;

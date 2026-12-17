@@ -46,7 +46,9 @@ impl Serialize for FilteredOutputs<'_> {
                 HandlerOutput::Packets(packets) => {
                     seq.serialize_element(&WsOutputRef::Packets(packets))?;
                 }
-                HandlerOutput::Requests(_) => {}
+                HandlerOutput::Requests(_)
+                | HandlerOutput::Connected
+                | HandlerOutput::Disconnected { .. } => {}
             }
         }
 
@@ -173,7 +175,12 @@ impl CorePlugin for WebSocket {
                     next = ordered_rx.recv() => {
                         let OrderedOutput { label, outputs, .. } = next?;
 
-                        if outputs.iter().all(|o| matches!(o, HandlerOutput::Requests(_))) {
+                        if outputs.iter().all(|output| matches!(
+                            output,
+                            HandlerOutput::Requests(_)
+                                | HandlerOutput::Connected
+                                | HandlerOutput::Disconnected { .. }
+                        )) {
                             continue;
                         }
 

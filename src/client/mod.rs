@@ -15,6 +15,7 @@ use tokio_util::sync::CancellationToken;
 pub mod packet;
 pub mod plugin;
 pub mod prelude;
+pub mod reconnect;
 mod transport;
 pub mod types;
 
@@ -93,6 +94,10 @@ cfg_if! {
 
 register_plugin!(crate::plugins::core::Core, dyn CorePlugin);
 
+async fn labeled_task(label: ServerLabel, task: Task) -> (ServerLabel, anyhow::Result<()>) {
+    (label, task.await.unwrap_or_else(|error| Err(error.into())))
+}
+
 pub struct Client;
 impl Client {
     fn collect_labels() -> (Vec<ServerLabel>, Vec<ServerLabel>) {
@@ -157,28 +162,18 @@ impl Client {
             }
         })?;
 
-        // Start network plugins
+        // Wire every label before starting any producer, including dynamic endpoints.
+        let mut networks = Vec::new();
         for loader in inventory::iter::<PluginLoader<dyn NetworkPlugin>> {
-            let plugin: Arc<dyn NetworkPlugin> = (loader.load)();
-
-            let (echo_tx, echo_rx) = mpsc::channel::<Echo>(100);
-            let (packet_sender, packet_receiver) = mpsc::channel::<Vec<Packet>>(100);
-
-            echo_senders.insert(plugin.label(), echo_tx.clone());
-
-            let task = plugin.connect(
-                echo_rx,
-                echo_tx,
-                packet_sender,
-                packet_receiver,
-                broadcast_tx.clone(),
-                shutdown.clone(),
-                context.clone(),
-            );
-
-            tasks.push(task);
+            let plugin = (loader.load)();
+            let (echo_tx, echo_rx) = mpsc::channel(100);
+            echo_senders.insert(plugin.label(), echo_tx);
+            networks.push((plugin, echo_rx));
         }
-
+        context
+            .write()
+            .await
+            .insert(plugin::EchoRoutes(echo_senders.clone()));
         let echo_senders = Arc::new(echo_senders);
 
         // Start core plugins
@@ -192,27 +187,34 @@ impl Client {
             )?);
         }
 
-        // Drive all tasks and broadcast errors
-        let mut futures: FuturesUnordered<_> = tasks.into_iter().collect();
+        let mut futures = FuturesUnordered::new();
+        for task in tasks {
+            futures.push(labeled_task("core", task));
+        }
+        for (plugin, receiver) in networks {
+            let label = plugin.label();
+            let (packet_tx, packet_rx) = mpsc::channel(100);
+            let task = plugin.connect(
+                receiver,
+                echo_senders[label].clone(),
+                packet_tx,
+                packet_rx,
+                broadcast_tx.clone(),
+                shutdown.clone(),
+                context.clone(),
+            );
+            futures.push(labeled_task(label, task));
+        }
 
-        while let Some(result) = futures.next().await {
-            let err_message = match result {
-                Ok(Err(err)) => Some(err.to_string()),
-                Err(err) => Some(err.to_string()),
-                _ => None,
-            };
-
-            if let Some(message) = err_message {
+        while let Some((label, result)) = futures.next().await {
+            if let Err(error) = result {
                 let payload = Arc::new(vec![HandlerOutput::Messages(vec![Message {
                     msg_type: MsgType::Error,
-                    text: message,
+                    text: error.to_string(),
                 }])]);
-
-                for label in network_labels.iter().copied() {
-                    broadcast_tx
-                        .broadcast(OrderedOutput::new(label, payload.clone()))
-                        .await?;
-                }
+                broadcast_tx
+                    .broadcast(OrderedOutput::new(label, payload))
+                    .await?;
             }
         }
 

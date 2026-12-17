@@ -33,20 +33,10 @@ impl CorePlugin for Core {
                                 for output in ordered.outputs.iter() {
                                     if let HandlerOutput::Requests(requests) = output {
                                         for req in requests {
-                                            match req {
-                                                Request::Connect(label, addr) => {
-                                                    if let Some(sender) = echo_senders.get(label) {
-                                                        sender.send(
-                                                            Echo::Connect(addr.to_string())
-                                                        ).await?;
-                                                    }
-                                                },
-                                                Request::Drop(label) => {
-                                                    if let Some(sender) = echo_senders.get(label) {
-                                                        sender.send(Echo::Drop).await?;
-                                                    }
-                                                },
-                                                _ => {},
+                                            if let Some((label, command)) = req.command()
+                                                && let Some(sender) = echo_senders.get(label)
+                                            {
+                                                let _ = sender.send(command).await;
                                             }
                                         }
                                     }
