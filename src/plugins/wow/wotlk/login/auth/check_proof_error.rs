@@ -5,7 +5,7 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 
 use crate::client::prelude::*;
-use crate::plugins::wow::wotlk::login;
+use crate::plugins::wow::wotlk::opcodes::Opcode;
 
 #[derive(Packet, BinRead, Serialize, FieldsMetadata)]
 #[br(little)]
@@ -23,7 +23,14 @@ impl PacketHandler for Handler {
         _: Arc<RwLock<CtxMap>>,
     ) -> anyhow::Result<Vec<HandlerOutput>> {
         let mut outputs = vec![];
-        let Incoming { code, .. } = Incoming::unpack(packet)?;
+        let code = match packet.metadata.opcode {
+            PacketOpcode::U8(Opcode::LOGIN_PROOF) => *packet
+                .content
+                .body
+                .first()
+                .ok_or_else(|| anyhow::anyhow!("Missing proof status"))?,
+            _ => Incoming::unpack(packet)?.code,
+        };
 
         if code != Codes::SUCCESS {
             let text = match code {
@@ -48,7 +55,7 @@ impl PacketHandler for Handler {
                     msg_type: MsgType::Error,
                     text,
                 }]),
-                HandlerOutput::Requests(vec![Request::Drop(login::PLUGIN_LABEL)]),
+                HandlerOutput::Requests(vec![Request::Disconnect(code.into())]),
             ])
         }
 

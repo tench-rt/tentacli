@@ -26,7 +26,8 @@ pub struct TcpWrite(pub OwnedWriteHalf);
 #[async_trait]
 impl TransportWrite for TcpWrite {
     async fn write(&mut self, buffer: &mut [u8]) -> anyhow::Result<usize> {
-        self.0.write(buffer).await.map_err(Into::into)
+        self.0.write_all(buffer).await?;
+        Ok(buffer.len())
     }
 }
 
@@ -42,7 +43,11 @@ pub struct UdpWrite(pub Arc<UdpSocket>);
 #[async_trait]
 impl TransportWrite for UdpWrite {
     async fn write(&mut self, buffer: &mut [u8]) -> anyhow::Result<usize> {
-        self.0.send(buffer).await.map_err(Into::into)
+        let sent = self.0.send(buffer).await?;
+        if sent != buffer.len() {
+            return Err(std::io::Error::from(std::io::ErrorKind::WriteZero).into());
+        }
+        Ok(sent)
     }
 }
 

@@ -1,3 +1,5 @@
+use super::config::Reconnect;
+use super::login;
 use async_trait::async_trait;
 
 mod chat;
@@ -22,6 +24,29 @@ pub const PLUGIN_LABEL: &str = "world";
 pub struct RealmPlugin;
 #[async_trait]
 impl NetworkPlugin for RealmPlugin {
+    fn reconnect_policy(&self) -> ReconnectPolicy {
+        Reconnect::load().policy()
+    }
+
+    fn recovery_action(&self, reason: &DisconnectReason, failures: u32) -> RecoveryAction {
+        match reason {
+            DisconnectReason::Protocol(code) => {
+                init::auth_response::recovery(*code, failures, &Reconnect::load())
+            }
+            reason if reason.is_transient() => RecoveryAction::RestartFrom(login::PLUGIN_LABEL),
+            _ => RecoveryAction::Stop,
+        }
+    }
+
+    fn on_disconnect(&self, _: &DisconnectReason, ctx: &mut CtxMap) {
+        ctx.remove::<login::Secret>();
+        ctx.remove::<login::ServerId>();
+        ctx.remove::<init::IsLogged>();
+        ctx.remove::<object::ObjectMap>();
+        ctx.remove::<object::ObjectLifecycleRegistry>();
+        ctx.remove::<object::ObjectNameRegistry>();
+    }
+
     fn get_reader(&self) -> Box<dyn BytesRead> {
         Box::new(PacketReader::default())
     }
@@ -55,5 +80,65 @@ impl ProcessorPlugin for Processors {
 
     fn label(&self) -> ServerLabel {
         PLUGIN_LABEL
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plugins::wow::wotlk::opcodes::Opcode;
+    use std::sync::Arc;
+    use tokio::sync::RwLock;
+
+    #[tokio::test]
+    async fn auth_rejection_cannot_request_characters() {
+        for (code, action) in [
+            (0x1C, RecoveryAction::Stop),
+            (0x17, RecoveryAction::RestartFrom(login::PLUGIN_LABEL)),
+        ] {
+            let mut packet = Packet::default();
+            packet.set_opcode(PacketOpcode::U16(Opcode::SMSG_AUTH_RESPONSE));
+            packet.set_body(vec![code]);
+            let ctx = Arc::new(RwLock::new(CtxMap::default()));
+            let output = InitProcessor::default()
+                .process(&mut packet, ctx)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(matches!(&output[..], [HandlerOutput::Requests(r)]
+                if matches!(r[..], [Request::Disconnect(c)] if c == u32::from(code))));
+            assert_eq!(
+                RealmPlugin.recovery_action(&DisconnectReason::Protocol(code.into()), 1),
+                action
+            );
+        }
+    }
+
+    #[test]
+    fn session_loss_clears_only_owned_state_and_replay_stays_stopped() {
+        let mut ctx = CtxMap::default();
+        ObjectProcessor.init(&mut ctx).unwrap();
+        ctx.insert(login::Secret(vec![1]));
+        ctx.insert(login::ServerId(1));
+        ctx.insert(init::IsLogged(true));
+        ctx.insert(42u32);
+
+        let reason = DisconnectReason::PeerClosed;
+        RealmPlugin.on_disconnect(&reason, &mut ctx);
+        assert!(ctx.get::<login::Secret>().is_none());
+        assert!(ctx.get::<login::ServerId>().is_none());
+        assert!(ctx.get::<init::IsLogged>().is_none());
+        assert!(object::objects(&ctx).is_none());
+        assert!(object::object_lifecycle(&ctx).is_none());
+        assert!(object::object_names(&ctx).is_none());
+        assert_eq!(ctx.get::<u32>(), Some(&42));
+        assert_eq!(
+            RealmPlugin.recovery_action(&reason, 1),
+            RecoveryAction::RestartFrom(login::PLUGIN_LABEL)
+        );
+        assert_eq!(
+            OutgoingPolicy::<RealmPlugin, false>::default().recovery_action(&reason, 1),
+            RecoveryAction::Stop
+        );
     }
 }

@@ -18,15 +18,33 @@ impl BytesRead for PacketReader {
         let opcode = byteorder::ReadBytesExt::read_u8(&mut reader)?;
         match opcode {
             Opcode::LOGIN_CHALLENGE => {
-                LoginProofIncoming::read(&mut reader)?;
+                // On rejection there is no SRP challenge, just the two status bytes.
+                let status = reader
+                    .get_ref()
+                    .get(2)
+                    .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::UnexpectedEof))?;
+                if *status == 0 {
+                    LoginProofIncoming::read(&mut reader)?;
+                } else {
+                    reader.set_position(3);
+                }
             }
             Opcode::LOGIN_PROOF => {
-                ValidateProofIncoming::read(&mut reader)?;
+                let status = reader
+                    .get_ref()
+                    .get(1)
+                    .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::UnexpectedEof))?;
+                if *status == 0 {
+                    ValidateProofIncoming::read(&mut reader)?;
+                } else {
+                    // Terminal status. Optional error details vary between servers.
+                    reader.set_position(2);
+                }
             }
             Opcode::REALM_LIST => {
                 RealmlistIncoming::read(&mut reader)?;
             }
-            _ => unreachable!("Unknown opcode: {}", opcode),
+            _ => anyhow::bail!("Unknown login opcode: {opcode}"),
         }
 
         let pos = reader.position() as usize;

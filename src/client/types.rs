@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::task::JoinHandle;
 
+use super::reconnect::DisconnectReason;
 use crate::client::packet::Packet;
 
 #[non_exhaustive]
@@ -66,24 +67,59 @@ impl<'de> Deserialize<'de> for ChoiceItems {
 
 #[non_exhaustive]
 pub enum Request {
+    /// Current session has finished its protocol handshake.
+    Ready,
+    /// End this session and ask its network plugin how to recover.
+    Disconnect(u32),
+    /// Close the named connection and cancel its retries.
     Drop(ServerLabel),
+    /// Open the named connection at the supplied address.
     Connect(ServerLabel, String),
+    /// Pause this handler chain until Echo::Choose completes the callback.
     InitChoice(ChoiceItems, Option<Callback>),
+    /// Apply a one-shot update to the shared context.
     SetContext(Option<ContextCallback>),
 }
 
+impl Request {
+    pub(crate) fn command(&self) -> Option<(ServerLabel, Echo)> {
+        match self {
+            Self::Connect(label, addr) => Some((label, Echo::Connect(addr.clone()))),
+            Self::Drop(label) => Some((label, Echo::Drop)),
+            _ => None,
+        }
+    }
+}
+
 #[non_exhaustive]
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub enum Echo {
+    /// Return the selected indices to the current choice callback.
     Choose(Vec<usize>),
+    /// Start a new attempt using this address.
     Connect(String),
+    /// Restart at the last configured or explicitly provided address.
+    Reconnect,
+    /// Stop the active attempt or retry timer and wait for an explicit command.
     Drop,
 }
 
 #[non_exhaustive]
 pub enum HandlerOutput {
+    /// Transport established. Protocol readiness is a separate Request::Ready.
+    Connected,
+    /// Reports the end of one attempt. NetworkPlugin::connect handles any retry.
+    Disconnected {
+        /// Why the attempt ended.
+        reason: DisconnectReason,
+        /// The next target and delay, if automatic recovery was scheduled.
+        retry: Option<(ServerLabel, std::time::Duration)>,
+    },
+    /// Control requests returned by packet handlers and builders.
     Requests(Vec<Request>),
+    /// Incoming packets or packets submitted for transmission.
     Packets(Vec<Packet>),
+    /// Human-readable messages for observers.
     Messages(Vec<Message>),
 }
 
@@ -128,20 +164,28 @@ impl OrderedReceiver {
 
     pub async fn recv(&mut self) -> Result<OrderedOutput, RecvError> {
         loop {
-            let msg = self.broadcast_rx.recv().await?;
+            if let Some(next) = self.next
+                && let Some(entry) = self.buffer.remove(&next)
+            {
+                self.next = Some(next + 1);
+                return Ok(entry);
+            }
+
+            let msg = match self.broadcast_rx.recv().await {
+                Err(RecvError::Overflowed(skipped)) => {
+                    // A missing sequence cannot arrive later after a queue overflow.
+                    self.buffer.clear();
+                    self.next = None;
+                    return Err(RecvError::Overflowed(skipped));
+                }
+                result => result?,
+            };
 
             let seq = msg.seq;
             self.buffer.insert(seq, msg);
 
             if self.next.is_none() {
                 self.next = self.buffer.keys().next().copied();
-            }
-
-            if let Some(next) = self.next
-                && let Some(entry) = self.buffer.remove(&next)
-            {
-                self.next = Some(next + 1);
-                return Ok(entry);
             }
 
             // soft-fail protection

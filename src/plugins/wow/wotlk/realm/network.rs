@@ -18,13 +18,13 @@ fn server_header_len(first_byte: u8) -> usize {
 
 fn decode_server_header(header: &[u8]) -> anyhow::Result<(usize, u16)> {
     if header.len() < SHORT_SERVER_HEADER_SIZE {
-        anyhow::bail!("Incomplete header... continue reading.");
+        return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
     }
 
     let is_long = header[0] & LONG_PACKET_FLAG != 0;
     let header_len = server_header_len(header[0]);
     if header.len() < header_len {
-        anyhow::bail!("Incomplete header (long)... continue reading.");
+        return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
     }
 
     // WotLK's long server header uses bit 7 of the first size byte only as the
@@ -58,7 +58,7 @@ pub struct PacketReader {
 impl BytesRead for PacketReader {
     fn read(&mut self, buffer: &mut [u8], context: &CtxMap) -> anyhow::Result<Packet> {
         if buffer.len() < SHORT_SERVER_HEADER_SIZE {
-            anyhow::bail!("Incomplete header... continue reading.");
+            return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
         }
 
         if let Some(decryptor) = self.decryptor.as_mut() {
@@ -73,7 +73,7 @@ impl BytesRead for PacketReader {
 
             let header_len = server_header_len(buffer[0]);
             if buffer.len() < header_len {
-                anyhow::bail!("Incomplete header (long)... continue reading.");
+                return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
             }
 
             if self.decrypted_header_bytes < header_len {
@@ -84,14 +84,14 @@ impl BytesRead for PacketReader {
 
         let header_len = server_header_len(buffer[0]);
         if buffer.len() < header_len {
-            anyhow::bail!("Incomplete header (long)... continue reading.");
+            return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
         }
         let (body_size, opcode) = decode_server_header(&buffer[..header_len])?;
         let packet_size = header_len
             .checked_add(body_size)
             .ok_or_else(|| anyhow::anyhow!("Realm packet size overflow"))?;
         if buffer.len() < packet_size {
-            anyhow::bail!("Incomplete body... continue reading.");
+            return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
         }
         let body = buffer[header_len..packet_size].to_vec();
 
@@ -166,6 +166,9 @@ mod tests {
         // 0x80 bit excluded from the 24-bit size.
         let header = [0x80, 0xA2, 0xC2, 0xF6, 0x01];
         assert_eq!(server_header_len(header[0]), 5);
-        assert_eq!(decode_server_header(&header).unwrap(), (0x00A2C2 - 2, 0x01F6));
+        assert_eq!(
+            decode_server_header(&header).unwrap(),
+            (0x00A2C2 - 2, 0x01F6)
+        );
     }
 }

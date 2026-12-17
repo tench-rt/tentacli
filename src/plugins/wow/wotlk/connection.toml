@@ -25,3 +25,9 @@ create_character_if_empty = true
 [autoselect]
 realm_name = ".*"
 character_name = ".*"
+
+[reconnect]
+max_invalid_proof_retries = 3
+max_already_online_retries = 3
+db_busy_delay_secs = 60
+initialization_timeout_secs = 30

@@ -86,7 +86,10 @@ impl PacketHandler for Handler {
                     text: "Character list is empty, \
                         you should create new character to proceed."
                         .to_string(),
-                }]))
+                }]));
+                outputs.push(HandlerOutput::Requests(vec![Request::Drop(
+                    super::super::PLUGIN_LABEL,
+                )]));
             }
         } else if autoselect.character_name.is_empty() {
             let items = Arc::new(characters.iter().map(|c| c.to_string()).collect());
@@ -95,7 +98,10 @@ impl PacketHandler for Handler {
             outputs.push(HandlerOutput::Requests(vec![Request::InitChoice(
                 ChoiceItems(items),
                 Some(Box::new(move |ids: Vec<usize>| {
-                    let Character { name, guid, .. } = &characters[ids[0]];
+                    let Character { name, guid, .. } = ids
+                        .first()
+                        .and_then(|i| characters.get(*i))
+                        .ok_or_else(|| anyhow::anyhow!("Invalid character selection"))?;
                     *arc_guid.lock().unwrap() = *guid;
 
                     Ok(vec![HandlerOutput::Messages(vec![Message {
@@ -116,6 +122,14 @@ impl PacketHandler for Handler {
                     msg_type: MsgType::Info,
                     text: format!("Selected \"{name}\" character"),
                 }]));
+            } else {
+                outputs.push(HandlerOutput::Messages(vec![Message {
+                    msg_type: MsgType::Error,
+                    text: "No character matches the configured selection".into(),
+                }]));
+                outputs.push(HandlerOutput::Requests(vec![Request::Drop(
+                    super::super::PLUGIN_LABEL,
+                )]));
             }
         }
 
