@@ -116,12 +116,11 @@ impl App {
                         }
                     },
                     Ok(OrderedOutput { label, outputs, .. }) = ordered_rx.recv() => {
-                        target = label;
-
                         let mut output_items = vec![];
 
                         for output in &*outputs {
                             match output {
+                                HandlerOutput::Connected | HandlerOutput::Disconnected { .. } => {}
                                 HandlerOutput::Messages(messages) => {
                                     output_items.extend(
                                         messages.iter().map(|msg| OutputItem::Message(msg.clone()))
@@ -135,6 +134,7 @@ impl App {
                                 HandlerOutput::Requests(requests) => {
                                     for req in requests {
                                         if let Request::InitChoice(items, _) = &req {
+                                            target = label;
                                             app.emit_down(ChoicesEvent(items.clone())).await?;
                                         }
                                     }

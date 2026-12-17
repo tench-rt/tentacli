@@ -70,12 +70,15 @@ impl Srp {
     }
 
     pub fn validate_proof(&mut self, server_proof: [u8; 20]) -> bool {
+        let Some(sent_proof) = self.client_proof else {
+            return false;
+        };
         let client_proof = {
             let hasher = Sha1::new();
 
             let result = hasher
                 .chain(self.public_ephemeral())
-                .chain(self.client_proof.unwrap())
+                .chain(sent_proof)
                 .chain(self.session_key.clone())
                 .finalize();
 

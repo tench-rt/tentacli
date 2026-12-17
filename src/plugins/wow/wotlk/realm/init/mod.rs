@@ -3,10 +3,12 @@ use std::sync::{Arc, Mutex};
 mod account_data_times;
 mod addon_info;
 mod auth_challenge;
+pub(super) mod auth_response;
 mod init_world_states;
 mod join_channels;
 mod motd;
 mod player_login;
+pub(super) use player_login::IsLogged;
 mod request_characters;
 mod select_character;
 mod set_time_speed;
@@ -22,7 +24,34 @@ pub struct InitProcessor {
     is_logged_in: Arc<Mutex<bool>>,
 }
 
+#[async_trait::async_trait]
 impl Processor for InitProcessor {
+    async fn process(
+        &mut self,
+        packet: &mut Packet,
+        context: Arc<tokio::sync::RwLock<CtxMap>>,
+    ) -> anyhow::Result<Option<Vec<HandlerOutput>>> {
+        let mut handlers: Vec<Box<dyn PacketHandler>> = match packet.metadata.opcode {
+            PacketOpcode::U16(Opcode::SMSG_AUTH_RESPONSE) if !auth_response::accepted(packet) => {
+                vec![Box::new(auth_response::Handler)]
+            }
+            PacketOpcode::U16(
+                Opcode::SMSG_KICK_REASON
+                | Opcode::SMSG_LOGOUT_COMPLETE
+                | Opcode::SMSG_CHARACTER_LOGIN_FAILED,
+            ) => {
+                return Ok(Some(vec![HandlerOutput::Requests(vec![Request::Drop(
+                    super::PLUGIN_LABEL,
+                )])]));
+            }
+            _ => {
+                let guard = context.read().await;
+                self.get_handlers(&packet.metadata.opcode, &guard)?
+            }
+        };
+        self.call_handlers(&mut handlers, packet, context).await
+    }
+
     fn get_handlers(
         &mut self,
         opcode: &PacketOpcode,

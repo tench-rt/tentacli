@@ -20,7 +20,7 @@ impl CorePlugin for DbgUI {
         &self,
         broadcast_rx: Receiver<OrderedOutput>,
         echo_senders: Arc<HashMap<ServerLabel, Sender<Echo>>>,
-        _: CancellationToken,
+        shutdown: CancellationToken,
         _: Arc<RwLock<CtxMap>>,
     ) -> anyhow::Result<Vec<Task>> {
         let handle_io = tokio::spawn(async move {
@@ -29,9 +29,14 @@ impl CorePlugin for DbgUI {
             let mut lines = stdin.lines();
 
             loop {
-                if let Ok(OrderedOutput { label, outputs, .. }) = ordered_rx.recv().await {
+                let event = tokio::select! {
+                    _ = shutdown.cancelled() => return Ok(()),
+                    event = ordered_rx.recv() => event,
+                };
+                if let Ok(OrderedOutput { label, outputs, .. }) = event {
                     for output in &*outputs {
                         match output {
+                            HandlerOutput::Connected | HandlerOutput::Disconnected { .. } => {}
                             HandlerOutput::Packets(packets) => {
                                 for packet in packets {
                                     let is_incoming =
@@ -84,9 +89,15 @@ impl CorePlugin for DbgUI {
                                         }
 
                                         loop {
-                                            if let Ok(Some(line)) = lines.next_line().await
-                                                && let Ok(idx) = line.trim().parse::<usize>()
-                                            {
+                                            let line = tokio::select! {
+                                                _ = shutdown.cancelled() => return Ok(()),
+                                                line = lines.next_line() => line?,
+                                            };
+                                            let Some(line) = line else {
+                                                shutdown.cancel();
+                                                return Ok(());
+                                            };
+                                            if let Ok(idx) = line.trim().parse::<usize>() {
                                                 if let Some(chosen) = items.get(idx) {
                                                     println!("You chose: {}", chosen);
 

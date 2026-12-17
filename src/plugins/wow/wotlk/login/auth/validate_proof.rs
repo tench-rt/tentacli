@@ -45,7 +45,7 @@ impl PacketHandler for Handler {
                     msg_type: MsgType::Error,
                     text: "Proof is not valid".to_string(),
                 }]),
-                HandlerOutput::Requests(vec![Request::Drop(login::PLUGIN_LABEL)]),
+                HandlerOutput::Requests(vec![Request::Disconnect(login::INVALID_PROOF)]),
             ]);
         } else {
             let session_key = {
