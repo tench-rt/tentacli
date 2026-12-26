@@ -5,9 +5,9 @@ use anyhow::Result;
 pub(super) fn inspect(f: &mut Fields, opcode: u8, config: &Config) -> Result<bool> {
     match opcode {
         Opcode::CREATE_CHARACTER_OLD | Opcode::CREATE_CHARACTER => create(f, opcode)?,
-        Opcode::DISCONNECT => layout!(f, serial:u32),
+        Opcode::DISCONNECT => layout!(f, serial: u32),
         Opcode::MOVE_REQUEST => {
-            layout!(f, direction:direction, sequence:u8, fast_walk_key:u32);
+            layout!(f, direction: direction, sequence: u8, fast_walk_key: u32);
         }
         Opcode::ASCII_SPEECH => {
             let kind = f.u8("message_type")?;
@@ -15,18 +15,18 @@ pub(super) fn inspect(f: &mut Fields, opcode: u8, config: &Config) -> Result<boo
                 f.label("message_type", label);
             }
             match kind {
-                0x20 => layout!(f, acknowledgement:tail),
-                _ => layout!(f, hue:hue, font:font(opcode), text:terminated(Text::Utf8)),
+                0x20 => layout!(f, acknowledgement: tail),
+                _ => layout!(f, hue: hue, font: font(opcode), text: terminated(Text::Utf8)),
             }
         }
-        Opcode::GOD_MODE_REQUEST => layout!(f, enabled:boolean),
+        Opcode::GOD_MODE_REQUEST => layout!(f, enabled: boolean),
         Opcode::ATTACK_REQUEST
         | Opcode::DOUBLE_CLICK
         | Opcode::SINGLE_CLICK
         | Opcode::MOBILE_NAME => f.serial("serial")?,
-        Opcode::LIFT_ITEM => layout!(f, serial:serial, amount:u16),
+        Opcode::LIFT_ITEM => layout!(f, serial: serial, amount: u16),
         Opcode::DROP_ITEM => {
-            layout!(f, serial:serial, x:u16, y:u16, z:i8);
+            layout!(f, serial: serial, x: u16, y: u16, z: i8);
             if config.game.version >= [6, 0, 1, 7] {
                 let index = f.u8("grid_index")?;
                 f.annotation("grid_index_description", "grid_index", grid_index(index));
@@ -34,8 +34,13 @@ pub(super) fn inspect(f: &mut Fields, opcode: u8, config: &Config) -> Result<boo
             f.u32("container")?;
         }
         Opcode::TEXT_COMMAND => text_command(f)?,
-        Opcode::EQUIP_REQUEST => layout!(f, serial:serial, layer:named_byte(LAYERS), mobile:serial),
-        Opcode::MOVE_ACK => layout!(f, reserved:u16),
+        Opcode::EQUIP_REQUEST => layout!(
+            f,
+            serial: serial,
+            layer: named_byte(LAYERS),
+            mobile: serial
+        ),
+        Opcode::MOVE_ACK => layout!(f, reserved: u16),
         Opcode::MOBILE_QUERY => {
             f.u32("marker")?;
             match f.u8("query")? {
@@ -53,21 +58,36 @@ pub(super) fn inspect(f: &mut Fields, opcode: u8, config: &Config) -> Result<boo
         }
         Opcode::UPDATE_STATICS => {
             // UO Live block checksums share the map-edit packet ID.
-            layout!(f, block:u32, reserved:reserved(6), command:u8, map:u8);
+            layout!(f, block: u32, reserved: reserved(6), command: u8, map: u8);
             f.records("checksums", 2, |f| {
                 f.u16("checksum")?;
                 Ok(())
             })?;
         }
         Opcode::VENDOR_BUY | Opcode::SELL_REPLY => items::vendor(f, opcode)?,
-        Opcode::PLAY_CHARACTER => layout!(f, marker:u32, name:fixed(30), reserved:u16,
-            client_flags:client_mask, padding:skip(24), slot:u32, client_ip:ipv4),
-        Opcode::WAR_MODE => layout!(f, enabled:boolean, reserved:bytes(3)),
-        Opcode::PING => layout!(f, sequence:u8),
-        Opcode::RENAME_CHARACTER => layout!(f, serial:u32, name:fixed(30)),
-        Opcode::MENU_RESPONSE => layout!(f, serial:u32, menu:u16, index:u16, graphic:u16, hue:hue),
+        Opcode::PLAY_CHARACTER => layout!(
+            f,
+            marker: u32,
+            name: fixed(30),
+            reserved: u16,
+            client_flags: client_mask,
+            padding: skip(24),
+            slot: u32,
+            client_ip: ipv4
+        ),
+        Opcode::WAR_MODE => layout!(f, enabled: boolean, reserved: bytes(3)),
+        Opcode::PING => layout!(f, sequence: u8),
+        Opcode::RENAME_CHARACTER => layout!(f, serial: u32, name: fixed(30)),
+        Opcode::MENU_RESPONSE => layout!(
+            f,
+            serial: u32,
+            menu: u16,
+            index: u16,
+            graphic: u16,
+            hue: hue
+        ),
         Opcode::ACCOUNT_LOGIN | Opcode::ACCOUNT_LOGIN_EXTENDED => {
-            layout!(f, account_name:fixed(30), password:secret(30));
+            layout!(f, account_name: fixed(30), password: secret(30));
             if f.has("next_login_key") {
                 f.u8("next_login_key")?;
             }
@@ -87,28 +107,40 @@ pub(super) fn inspect(f: &mut Fields, opcode: u8, config: &Config) -> Result<boo
                 }
                 f.push(&[0; 30])?;
             }
-            layout!(f, slot:u32, client_ip:ipv4);
+            layout!(f, slot: u32, client_ip: ipv4);
         }
         Opcode::CREATE_CHARACTER_EC => create_enhanced(f)?,
         Opcode::GAME_LOGIN => {
-            layout!(f, key:secret(4), account_name:fixed(30), password:secret(30))
+            layout!(f, key: secret(4), account_name: fixed(30), password: secret(30))
         }
-        Opcode::HELP_REQUEST => layout!(f, reserved:reserved(257)),
-        Opcode::SELECT_SERVER => layout!(f, index:u16),
+        Opcode::HELP_REQUEST => layout!(f, reserved: reserved(257)),
+        Opcode::SELECT_SERVER => layout!(f, index: u16),
         Opcode::SYSTEM_INFO => {
-            layout!(f, major:u8, minor:u16, build:u8, operating_system:fixed(32),
-            processor:fixed(32), graphics:fixed(32), audio:fixed(32), screen_width:u16, screen_height:u16,
-            memory:u32, disk:u32, reserved:u32)
+            layout!(
+                f,
+                major: u8,
+                minor: u16,
+                build: u8,
+                operating_system: fixed(32),
+                processor: fixed(32),
+                graphics: fixed(32),
+                audio: fixed(32),
+                screen_width: u16,
+                screen_height: u16,
+                memory: u32,
+                disk: u32,
+                reserved: u32
+            )
         }
-        Opcode::TIP_REQUEST => layout!(f, index:u16, kind:u8),
+        Opcode::TIP_REQUEST => layout!(f, index: u16, kind: u8),
         Opcode::TEXT_ENTRY_REPLY => {
-            layout!(f, serial:u32, parent:u8, button:u8, accepted:boolean);
+            layout!(f, serial: u32, parent: u8, button: u8, accepted: boolean);
             f.sized_text("text", Text::Utf8, false, true)?;
         }
         Opcode::UNICODE_SPEECH => messages::speech(f)?,
         Opcode::GUMP_RESPONSE => dialogs::gump_reply(f)?,
         Opcode::CHAT_COMMAND => {
-            layout!(f, language:fixed(4));
+            layout!(f, language: fixed(4));
             let command = f.u16("command")?;
             f.label(
                 "command",
@@ -128,14 +160,14 @@ pub(super) fn inspect(f: &mut Fields, opcode: u8, config: &Config) -> Result<boo
                 f.remainder_text("arguments", Text::Big)?;
             }
         }
-        Opcode::OPEN_CHAT => layout!(f, flags:u8, name:text(62, Text::Big)),
-        Opcode::OBJECT_HELP_REQUEST => layout!(f, serial:u32, language_id:u8, language:fixed(3)),
-        Opcode::CLIENT_VERSION => layout!(f, version:terminated(Text::Utf8)),
-        Opcode::LOGOUT_ACK => layout!(f, reason:u8),
+        Opcode::OPEN_CHAT => layout!(f, flags: u8, name: text(62, Text::Big)),
+        Opcode::OBJECT_HELP_REQUEST => layout!(f, serial: u32, language_id: u8, language: fixed(3)),
+        Opcode::CLIENT_VERSION => layout!(f, version: terminated(Text::Utf8)),
+        Opcode::LOGOUT_ACK => layout!(f, reason: u8),
         Opcode::OBJECT_PROPERTIES => f.records("objects", 4, |f| f.serial("serial"))?,
         Opcode::CLIENT_METRICS => metrics(f)?,
         Opcode::BUG_REPORT => {
-            layout!(f, language:fixed(4), category:u16, text:remainder_text(Text::Big))
+            layout!(f, language: fixed(4), category: u16, text: remainder_text(Text::Big))
         }
         Opcode::CLIENT_TYPE => {
             if config.game.version < [5, 0, 9, 0] {
@@ -144,7 +176,7 @@ pub(super) fn inspect(f: &mut Fields, opcode: u8, config: &Config) -> Result<boo
             f.marker("client_type_marker", 2)?;
             // Some clients send a 16-bit type followed by the version string.
             if (f.reading() && f.rest().len() > 4) || (!f.reading() && f.has("version")) {
-                layout!(f, client_type:u16, version:remainder_text(Text::Utf8));
+                layout!(f, client_type: u16, version: remainder_text(Text::Utf8));
             } else {
                 f.u32("client_type")?;
             }
@@ -160,10 +192,17 @@ pub(super) fn inspect(f: &mut Fields, opcode: u8, config: &Config) -> Result<boo
                 Ok(())
             })?;
         }
-        Opcode::LOGIN_SEED => layout!(f, seed:u32, major:u32, minor:u32, build:u32, revision:u32),
+        Opcode::LOGIN_SEED => layout!(
+            f,
+            seed: u32,
+            major: u32,
+            minor: u32,
+            build: u32,
+            revision: u32
+        ),
         Opcode::CRASH_REPORT => crash(f)?,
         Opcode::OPEN_STORE => {}
-        Opcode::PUBLIC_HOUSE_CONTENT => layout!(f, visible:boolean),
+        Opcode::PUBLIC_HOUSE_CONTENT => layout!(f, visible: boolean),
         _ => return Ok(false),
     }
     Ok(true)
@@ -185,8 +224,8 @@ fn text_command(f: &mut Fields) -> Result<()> {
     };
     f.label("command", name);
     match command {
-        0x43 if f.has("book") => layout!(f, book:u8),
-        0x58 if f.has("reserved") => layout!(f, reserved:u8),
+        0x43 if f.has("book") => layout!(f, book: u8),
+        0x58 if f.has("reserved") => layout!(f, reserved: u8),
         0x43 | 0x58 => {}
         _ => f.remainder_text("arguments", Text::Utf8)?,
     }
@@ -194,51 +233,131 @@ fn text_command(f: &mut Fields) -> Result<()> {
 }
 
 fn create(f: &mut Fields, opcode: u8) -> Result<()> {
-    layout!(f, marker:u32, reserved:u32, login_count:u8, name:fixed(30), padding:skip(2),
-        client_flags:client_mask, client_type:u32, reserved2:u32, profession:u8, padding2:skip(15),
-        race_gender:u8, strength:u8, dexterity:u8, intelligence:u8);
+    layout!(
+        f,
+        marker: u32,
+        reserved: u32,
+        login_count: u8,
+        name: fixed(30),
+        padding: skip(2),
+        client_flags: client_mask,
+        client_type: u32,
+        reserved2: u32,
+        profession: u8,
+        padding2: skip(15),
+        race_gender: u8,
+        strength: u8,
+        dexterity: u8,
+        intelligence: u8
+    );
     let count = if opcode == Opcode::CREATE_CHARACTER {
         4
     } else {
         3
     };
     f.list("skills", count, |f| {
-        layout!(f, id:u8, value:u8);
+        layout!(f, id: u8, value: u8);
         Ok(())
     })?;
-    layout!(f, skin_hue:hue, hair:u16, hair_hue:hue, beard:u16, beard_hue:hue,
-        city:u16, slot:u32, client_ip:ipv4, shirt_hue:hue, pants_hue:hue);
+    layout!(
+        f,
+        skin_hue: hue,
+        hair: u16,
+        hair_hue: hue,
+        beard: u16,
+        beard_hue: hue,
+        city: u16,
+        slot: u32,
+        client_ip: ipv4,
+        shirt_hue: hue,
+        pants_hue: hue
+    );
     Ok(())
 }
 
 fn create_enhanced(f: &mut Fields) -> Result<()> {
-    layout!(f, marker:u32, slot:u32, name:fixed(30), reserved:reserved(30), profession:u8,
-        city:u8, gender:u8, race:u8, strength:u8, dexterity:u8, intelligence:u8, skin_hue:hue,
-        flags:client_mask, unknown:u32);
+    layout!(
+        f,
+        marker: u32,
+        slot: u32,
+        name: fixed(30),
+        reserved: reserved(30),
+        profession: u8,
+        city: u8,
+        gender: u8,
+        race: u8,
+        strength: u8,
+        dexterity: u8,
+        intelligence: u8,
+        skin_hue: hue,
+        flags: client_mask,
+        unknown: u32
+    );
     f.list("skills", 4, |f| {
-        layout!(f, id:u8, value:u8);
+        layout!(f, id: u8, value: u8);
         Ok(())
     })?;
     f.skip("padding", 25)?;
     f.records("appearance", 5, |f| {
-        layout!(f, layer:u8, hue:hue, graphic:u16);
+        layout!(f, layer: u8, hue: hue, graphic: u16);
         Ok(())
     })
 }
 
 fn metrics(f: &mut Fields) -> Result<()> {
-    layout!(f, metrics_marker:marker(1), instance:u32, os_major:u32, os_minor:u32, os_revision:u32, cpu_vendor:u8,
-        cpu_family:u32, cpu_model:u32, cpu_speed:u32, cpu_count:u8, memory:u32,
-        screen_width:u32, screen_height:u32, screen_depth:u32, directx_major:u16, directx_minor:u16,
-        graphics_card:text(128, Text::Little), vendor:u32, device:u32, video_memory:u32,
-        distribution:u8, running:u8, installed:u8, partial:u8, language:text(8, Text::Little), reserved:reserved(64));
+    layout!(
+        f,
+        metrics_marker: marker(1),
+        instance: u32,
+        os_major: u32,
+        os_minor: u32,
+        os_revision: u32,
+        cpu_vendor: u8,
+        cpu_family: u32,
+        cpu_model: u32,
+        cpu_speed: u32,
+        cpu_count: u8,
+        memory: u32,
+        screen_width: u32,
+        screen_height: u32,
+        screen_depth: u32,
+        directx_major: u16,
+        directx_minor: u16,
+        graphics_card: text(128, Text::Little),
+        vendor: u32,
+        device: u32,
+        video_memory: u32,
+        distribution: u8,
+        running: u8,
+        installed: u8,
+        partial: u8,
+        language: text(8, Text::Little),
+        reserved: reserved(64)
+    );
     Ok(())
 }
 
 fn crash(f: &mut Fields) -> Result<()> {
-    layout!(f, major:u8, minor:u8, build:u8, revision:u8, x:u16, y:u16, z:i8, map:u8,
-        account:fixed(32), character:fixed(32), address:fixed(15), reserved:u32,
-        exception:u32, process:fixed(100), report:fixed(100), terminator:u8, offset:u32);
+    layout!(
+        f,
+        major: u8,
+        minor: u8,
+        build: u8,
+        revision: u8,
+        x: u16,
+        y: u16,
+        z: i8,
+        map: u8,
+        account: fixed(32),
+        character: fixed(32),
+        address: fixed(15),
+        reserved: u32,
+        exception: u32,
+        process: fixed(100),
+        report: fixed(100),
+        terminator: u8,
+        offset: u32
+    );
     let count = f.count("count", 1, "frames")?;
     f.list("frames", count, |f| {
         f.u32("address")?;

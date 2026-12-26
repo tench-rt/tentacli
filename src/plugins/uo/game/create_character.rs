@@ -58,16 +58,20 @@ pub(super) fn create(config: &Config, city: u8) -> anyhow::Result<Vec<HandlerOut
         .new_character_name
         .as_deref()
         .ok_or_else(|| anyhow::anyhow!("Missing new_character_name"))?;
+
     let version = config.game.version;
     let modern = version >= [7, 0, 16, 0];
-    // Warrior preset. Clients before 7.0.16.0 send three skill pairs.
+
+    // The warrior preset uses three skill pairs in 0x00 and four in 0xF8 (7.0.16.0+).
     let skills = if modern {
         vec![(1, 30), (17, 30), (40, 30), (27, 30)]
     } else {
         vec![(40, 50), (27, 30), (17, 20)]
     };
+
     let create = Outgoing {
-        marker: 0xEDED_EDED,
+        marker: super::CHARACTER_MARKER,
+        // ClassicUO follows the marker with four FF bytes and a zero login count.
         reserved: u32::MAX,
         login_count: 0,
         name: FixedString::new(name)?,
@@ -77,6 +81,8 @@ pub(super) fn create(config: &Config, city: u8) -> anyhow::Result<Vec<HandlerOut
         reserved2: 0,
         profession: 1,
         skip2: Skip::default(),
+        // ClassicUO encodes a male human as 0 before 7.0.0.0 and 2 thereafter.
+        // The low bit holds gender, the remaining bits encode race.
         race_gender: if version >= [7, 0, 0, 0] { 2 } else { 0 },
         strength: if modern { 45 } else { 40 },
         dexterity: if modern { 35 } else { 30 },
@@ -85,6 +91,7 @@ pub(super) fn create(config: &Config, city: u8) -> anyhow::Result<Vec<HandlerOut
             .into_iter()
             .map(|(id, value)| Skill { id, value })
             .collect(),
+        // Appearance defaults for this preset. These IDs can vary by character.
         skin_hue: 0x03EA,
         hair: 0x203B,
         hair_hue: 0x044E,
@@ -96,6 +103,7 @@ pub(super) fn create(config: &Config, city: u8) -> anyhow::Result<Vec<HandlerOut
         shirt_hue: 0x0353,
         pants_hue: 0x01BB,
     };
+
     let mut packet = if modern {
         create.pack()?
     } else {
@@ -104,7 +112,9 @@ pub(super) fn create(config: &Config, city: u8) -> anyhow::Result<Vec<HandlerOut
             PacketOpcode::U8(Opcode::CREATE_CHARACTER_OLD),
         )?
     };
+
     crate::plugins::uo::protocol::inspect(&mut packet, config)?;
+
     Ok(vec![
         message(MsgType::Info, format!("Creating character \"{name}\"")),
         packets(vec![packet]),

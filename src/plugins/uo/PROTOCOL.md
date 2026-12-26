@@ -111,6 +111,8 @@ starts [OBJECT_PROPERTIES](https://github.com/ServUO/ServUO/blob/d76bf4443cf76d0
 with `property_list_marker` equal to 1. The client uses `properties_hash`
 to detect changes. Each `localized_text_id` identifies a text template.
 `arguments_bytes` counts UTF-16 bytes including tab separators.
+The [zero ID that ends the list](https://github.com/ServUO/ServUO/blob/d76bf4443cf76d081ddaf8f57c87ff33749256af/Server/ObjectPropertyList.cs#L60-L65)
+appears as `terminator` with its own four-byte HEX range.
 Weight and [container contents](https://github.com/ServUO/ServUO/blob/d76bf4443cf76d081ddaf8f57c87ff33749256af/Server/Items/Container.cs#L2049)
 use named numeric arguments. Other templates retain an ordered array of
 strings, including empty positions. Each value has its own HEX range.

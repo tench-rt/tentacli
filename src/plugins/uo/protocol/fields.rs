@@ -631,7 +631,7 @@ impl<'a> Fields<'a> {
         self.list(key, count, field)
     }
 
-    /// Server lists with a zero ID in place of a count (equipment, OPL).
+    /// A zero ID ends the list. A width of zero means records fill the frame.
     pub fn until_zero(
         &mut self,
         key: &str,
@@ -650,7 +650,6 @@ impl<'a> Fields<'a> {
                 .get(..width)
                 .context("Missing list terminator")?;
             if width > 0 && id.iter().all(|&b| b == 0) {
-                self.take(width)?;
                 break;
             }
             self.path.push_str(&format!("{key}/{}/", items.len()));
@@ -662,6 +661,9 @@ impl<'a> Fields<'a> {
         }
         self.values = parent;
         self.derived(key, items);
+        if width > 0 {
+            self.marker("terminator", width)?;
+        }
         Ok(())
     }
 }

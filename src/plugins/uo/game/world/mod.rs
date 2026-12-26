@@ -35,7 +35,7 @@ impl Processor for WorldProcessor {
     }
 }
 
-pub(in crate::plugins::uo) struct Handler;
+pub struct Handler;
 
 #[async_trait]
 impl PacketHandler for Handler {
@@ -46,17 +46,27 @@ impl PacketHandler for Handler {
     ) -> anyhow::Result<Vec<HandlerOutput>> {
         let config = Config::shared(&*context.read().await)?.clone();
         crate::plugins::uo::protocol::inspect_incoming(packet, &config)?;
-        context
-            .write()
-            .await
-            .entry::<Inspector>()
-            .or_default()
-            .annotate(packet, &config)?;
-        Ok(vec![])
+
+        let changes = {
+            let ctx = context.read().await;
+            Inspector::annotate_incoming(&ctx, packet, &config)?
+        };
+
+        let Some(changes) = changes else {
+            return Ok(vec![]);
+        };
+
+        let update = Request::SetContext(Some(Box::new(move |ctx| {
+            if let Some(inspector) = ctx.get_mut::<Inspector>() {
+                inspector.apply(changes);
+            }
+        })));
+
+        Ok(vec![HandlerOutput::Requests(vec![update])])
     }
 }
 
-pub(in crate::plugins::uo) fn inspect(packet: &mut Packet, config: &Config) -> anyhow::Result<()> {
+pub fn inspect(packet: &mut Packet, config: &Config) -> anyhow::Result<()> {
     match u8::try_from(&packet.metadata.opcode)? {
         Opcode::PING => {
             Ping::unpack(packet)?;

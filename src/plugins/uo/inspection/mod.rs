@@ -1,8 +1,8 @@
 //! Add context to the JSON view only. Raw fields and offsets remain wire data.
 mod catalog;
 mod cliloc;
-pub(super) mod labels;
-pub(super) mod masks;
+pub mod labels;
+pub mod masks;
 mod objects;
 mod properties;
 mod sounds;
@@ -10,19 +10,20 @@ mod sounds;
 mod tests;
 
 use std::collections::HashMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use serde_json::{Map, Value};
 
-use crate::client::{MetadataValue, Packet};
+use crate::client::{CtxMap, MetadataValue, Packet};
 use crate::plugins::uo::config::Config;
 use crate::plugins::uo::opcodes::Opcode;
 
-pub(super) use catalog::Catalog;
-use objects::Objects;
+pub use catalog::Catalog;
+use objects::{ObjectChanges, Objects};
 
+/// Combines the session's last known objects with shared client data for JSON labels.
 #[derive(Default)]
-pub(super) struct Inspector {
+pub struct Inspector {
     objects: Objects,
     catalog: Arc<Catalog>,
 }
@@ -39,13 +40,36 @@ impl Inspector {
         self.objects.next_query(config)
     }
 
-    // The character selection callback can run after the list handler returns.
-    pub fn selected_name(&self) -> Arc<OnceLock<String>> {
-        self.objects.selected_name.clone()
+    pub fn select_character(&mut self, name: String) {
+        self.objects.select_character(name);
     }
 
-    pub fn annotate(&mut self, packet: &mut Packet, config: &Config) -> anyhow::Result<()> {
+    pub fn apply(&mut self, changes: ObjectChanges) {
+        self.objects.apply(changes);
+    }
+
+    pub fn annotate_incoming(
+        ctx: &CtxMap,
+        packet: &mut Packet,
+        config: &Config,
+    ) -> anyhow::Result<Option<ObjectChanges>> {
+        if let Some(inspector) = ctx.get::<Self>() {
+            return inspector.annotate(packet, config);
+        }
+
+        // The login connection can receive game packets before a world exists.
+        // Decode their labels without retaining objects or queuing queries.
+        Self::default().annotate(packet, config)?;
+        Ok(None)
+    }
+
+    pub fn annotate(
+        &self,
+        packet: &mut Packet,
+        config: &Config,
+    ) -> anyhow::Result<Option<ObjectChanges>> {
         let opcode = u8::try_from(&packet.metadata.opcode)?;
+
         // Opaque payloads and protocol messages without world data can be large.
         if packet.metadata.offsets_info.is_empty()
             || matches!(
@@ -57,8 +81,9 @@ impl Inspector {
                     | Opcode::CONFIGURATION_FILE
             )
         {
-            return Ok(());
+            return Ok(None);
         }
+
         let mut fields: Map<String, Value> = serde_json::from_str(&packet.content.json)?;
         let mut row = View {
             fields: &mut fields,
@@ -68,10 +93,10 @@ impl Inspector {
         };
         row.colors();
         labels::packet(&mut row, opcode);
-        self.objects.observe(&mut row, opcode, config.game.version);
-        self.objects.schedule(&row, opcode);
+        let changes = self.objects.observe(&mut row, opcode, config.game.version);
         packet.content.json = serde_json::to_string(&fields)?;
-        Ok(())
+
+        Ok(changes)
     }
 }
 

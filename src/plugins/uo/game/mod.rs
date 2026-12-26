@@ -39,6 +39,10 @@ pub(super) fn inspect(packet: &mut Packet, config: &Config) -> anyhow::Result<bo
 
 pub const PLUGIN_LABEL: &str = "uo-game";
 
+// ClassicUO starts character creation (0x00/0xF8) and selection (0x5D)
+// with four ED bytes. ServUO reads them without checking the value.
+const CHARACTER_MARKER: u32 = 0xEDED_EDED;
+
 struct InWorld;
 
 pub struct GamePlugin {
@@ -103,10 +107,9 @@ impl NetworkPlugin for GamePlugin {
                 tokio::task::spawn_blocking(move || Arc::new(Catalog::installed(version)))
             })
             .await?;
-        context
-            .write()
-            .await
-            .insert(Inspector::new(catalog.clone()));
+        let inspector = Inspector::new(catalog.clone());
+        context.write().await.insert(inspector);
+
         ping::start(
             interval,
             packet_tx,
@@ -151,5 +154,51 @@ impl ProcessorPlugin for Processors {
 
     fn label(&self) -> ServerLabel {
         PLUGIN_LABEL
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plugins::uo::opcodes::Opcode;
+
+    #[tokio::test]
+    async fn login_complete_sets_world_state_before_ready_and_disconnect_clears_it() {
+        let config: Config = toml::from_str(include_str!("../connection.toml")).unwrap();
+        let plugin = GamePlugin::new(&config);
+        let mut ctx = CtxMap::default();
+        ctx.insert(Arc::new(config));
+        ctx.insert(Inspector::default());
+        ctx.insert(42u32);
+        let context = Arc::new(RwLock::new(ctx));
+        let mut packet = Packet::default();
+        packet.set_opcode(PacketOpcode::U8(Opcode::LOGIN_COMPLETE));
+        let mut outputs = init::InitProcessor::default()
+            .process(&mut packet, context.clone())
+            .await
+            .unwrap()
+            .unwrap();
+        let [
+            HandlerOutput::Requests(update),
+            HandlerOutput::Requests(ready),
+            ..,
+        ] = outputs.as_mut_slice()
+        else {
+            panic!("Expected a context update followed by Ready");
+        };
+        assert!(matches!(ready[..], [Request::Ready]));
+        let [Request::SetContext(callback)] = update.as_mut_slice() else {
+            panic!("Expected SetContext");
+        };
+        let mut ctx = context.write().await;
+        assert!(ctx.get::<InWorld>().is_none());
+        callback.take().unwrap()(&mut ctx);
+        assert!(ctx.get::<InWorld>().is_some());
+
+        plugin.on_disconnect(&DisconnectReason::Requested, &mut ctx);
+        assert!(ctx.get::<InWorld>().is_none());
+        assert!(ctx.get::<Inspector>().is_none());
+        assert!(ctx.get::<Arc<Config>>().is_none());
+        assert_eq!(ctx.get::<u32>(), Some(&42));
     }
 }

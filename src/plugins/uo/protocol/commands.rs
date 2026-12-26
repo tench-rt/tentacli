@@ -60,33 +60,33 @@ pub(super) fn extended(f: &mut Fields, outgoing: bool) -> Result<()> {
             f.u32("key")?;
             Ok(())
         })?,
-        0x02 => layout!(f, key:u32),
-        0x04 => layout!(f, gump:u32, button:u32),
-        0x05 => layout!(f, width:u32, height:u32),
+        0x02 => layout!(f, key: u32),
+        0x04 => layout!(f, gump: u32, button: u32),
+        0x05 => layout!(f, width: u32, height: u32),
         0x06 => party(f, outgoing)?,
-        0x07 => layout!(f, right_click:boolean),
-        0x08 => layout!(f, map:u8),
-        0x0B => layout!(f, language:fixed(4)),
-        0x0C | 0x13 | 0x1E => layout!(f, serial:u32),
-        0x0E => layout!(f, action:u32),
-        0x0F => layout!(f, marker:u8, client_flags:client_mask),
-        0x10 if outgoing => layout!(f, serial:u32),
+        0x07 => layout!(f, right_click: boolean),
+        0x08 => layout!(f, map: u8),
+        0x0B => layout!(f, language: fixed(4)),
+        0x0C | 0x13 | 0x1E => layout!(f, serial: u32),
+        0x0E => layout!(f, action: u32),
+        0x0F => layout!(f, marker: u8, client_flags: client_mask),
+        0x10 if outgoing => layout!(f, serial: u32),
         0x10 => equipment(f)?,
         0x14 => context_menu(f)?,
-        0x15 => layout!(f, serial:u32, index:u16),
-        0x16 => layout!(f, window:u32, serial:u32),
-        0x17 => layout!(f, enabled:boolean, message:u32, presentation:u8),
+        0x15 => layout!(f, serial: u32, index: u16),
+        0x16 => layout!(f, window: u32, serial: u32),
+        0x17 => layout!(f, enabled: boolean, message: u32, presentation: u8),
         0x18 => {
             let count = f.count("count", 4, "maps")?;
             f.list("maps", count, |f| {
-                layout!(f, static_blocks:u32, land_blocks:u32);
+                layout!(f, static_blocks: u32, land_blocks: u32);
                 Ok(())
             })?;
         }
         0x19 => stats(f)?,
-        0x1A => layout!(f, stat:u8, lock:u8),
+        0x1A => layout!(f, stat: u8, lock: u8),
         0x1B => {
-            layout!(f, spellbook_marker:marker(2), serial:u32, graphic:u16);
+            layout!(f, spellbook_marker: marker(2), serial: u32, graphic: u16);
             let offset = u32::from(f.u16("offset")?);
             if f.reading() {
                 let bytes = f
@@ -120,35 +120,35 @@ pub(super) fn extended(f: &mut Fields, outgoing: bool) -> Result<()> {
             }
             f.u16("spell")?;
         }
-        0x1D => layout!(f, serial:u32, revision:u32),
-        0x20 => layout!(f, serial:u32, action:u8, graphic:u16, x:u16, y:u16, z:i8),
-        0x22 => layout!(f, kind:u8, serial:u32, amount:u8),
+        0x1D => layout!(f, serial: u32, revision: u32),
+        0x20 => layout!(f, serial: u32, action: u8, graphic: u16, x: u16, y: u16, z: i8),
+        0x22 => layout!(f, kind: u8, serial: u32, amount: u8),
         0x24 => {
             if f.has("value") {
                 f.u8("value")?;
             }
         }
-        0x25 => layout!(f, spell:u16, active:boolean),
-        0x26 => layout!(f, mode:u8),
+        0x25 => layout!(f, spell: u16, active: boolean),
+        0x26 => layout!(f, mode: u8),
         0x2A if outgoing => {
             if f.has("skin_hue") {
-                layout!(f, skin_hue:u16, hair:u16, hair_hue:u16, beard:u16, beard_hue:u16);
+                layout!(f, skin_hue: u16, hair: u16, hair_hue: u16, beard: u16, beard_hue: u16);
             }
         }
-        0x2A => layout!(f, female:boolean, race:u8),
-        0x2B => layout!(f, serial:u16, animation:u8, frames:u8),
-        0x2C => layout!(f, item:u32, target:u32),
-        0x2D => layout!(f, spell:u16, target:u32),
-        0x2E => layout!(f, skill:u16, target:u32),
-        0x2F => layout!(f, action:u8, arguments:tail),
-        0x30 => layout!(f, serial:u32, resource:u16),
+        0x2A => layout!(f, female: boolean, race: u8),
+        0x2B => layout!(f, serial: u16, animation: u8, frames: u8),
+        0x2C => layout!(f, item: u32, target: u32),
+        0x2D => layout!(f, spell: u16, target: u32),
+        0x2E => layout!(f, skill: u16, target: u32),
+        0x2F => layout!(f, action: u8, arguments: tail),
+        0x30 => layout!(f, serial: u32, resource: u16),
         0x31 => {
             f.alias("duration_seconds", "duration");
-            layout!(f, mode:u16, graphic:u32, duration_seconds:u32);
+            layout!(f, mode: u16, graphic: u32, duration_seconds: u32);
         }
-        0x32 => layout!(f, mode:u16, reserved:u32),
-        0x33 => layout!(f, serial:u32, direction:u8, facing:u8, speed:u8),
-        0xBEEF => layout!(f, plugin_command:u16, arguments:tail),
+        0x32 => layout!(f, mode: u16, reserved: u32),
+        0x33 => layout!(f, serial: u32, direction: u8, facing: u8, speed: u8),
+        0xBEEF => layout!(f, plugin_command: u16, arguments: tail),
         _ => f.tail("arguments")?,
     }
     Ok(())
@@ -180,14 +180,14 @@ fn party(f: &mut Fields, outgoing: bool) -> Result<()> {
                 Ok(())
             })?;
         }
-        1 | 2 | 7..=9 => layout!(f, serial:u32),
+        1 | 2 | 7..=9 => layout!(f, serial: u32),
         3 | 4 => {
             if !outgoing || action == 3 {
                 f.u32("serial")?;
             }
             f.remainder_text("text", Text::Big)?;
         }
-        6 => layout!(f, can_loot:boolean),
+        6 => layout!(f, can_loot: boolean),
         _ => f.tail("data")?,
     }
     Ok(())
@@ -199,7 +199,7 @@ fn context_menu(f: &mut Fields) -> Result<()> {
     let count = f.u8("count")?;
     f.list("entries", count.into(), |f| {
         if version == 2 {
-            layout!(f, localized_text_id:u32, index:u16);
+            layout!(f, localized_text_id: u32, index: u16);
         } else {
             f.u16("index")?;
             let number = f.u16("number")?;
@@ -213,9 +213,9 @@ fn context_menu(f: &mut Fields) -> Result<()> {
 }
 
 fn equipment(f: &mut Fields) -> Result<()> {
-    layout!(f, serial:u32, localized_text_id:u32);
+    layout!(f, serial: u32, localized_text_id: u32);
     if f.rest().starts_with(&(-3i32).to_be_bytes()) {
-        layout!(f, crafter_marker:i32, crafter:text16);
+        layout!(f, crafter_marker: i32, crafter: text16);
     }
     if f.rest().starts_with(&(-4i32).to_be_bytes()) {
         f.i32("unidentified")?;
@@ -226,7 +226,7 @@ fn equipment(f: &mut Fields) -> Result<()> {
         "Invalid equipment information"
     );
     f.list("attributes", (bytes - 4) / 6, |f| {
-        layout!(f, localized_text_id:u32, charges:i16);
+        layout!(f, localized_text_id: u32, charges: i16);
         Ok(())
     })?;
     ensure!(f.i32("terminator")? == -1, "Missing equipment terminator");
@@ -237,7 +237,7 @@ fn stats(f: &mut Fields) -> Result<()> {
     let version = f.u8("version")?;
     f.u32("serial")?;
     match version {
-        0 => layout!(f, bonded:boolean),
+        0 => layout!(f, bonded: boolean),
         2 | 5 => {
             f.u8("update")?;
             let locks = f.u8("locks")?;
@@ -247,7 +247,7 @@ fn stats(f: &mut Fields) -> Result<()> {
                 f.derived_from("intelligence_lock", "locks", locks & 3);
             }
             if version == 5 && f.has("status") {
-                layout!(f, status:u8, animation:u16, frame:u16);
+                layout!(f, status: u8, animation: u16, frame: u16);
                 if f.has("reserved") {
                     f.u16("reserved")?;
                 }
@@ -285,13 +285,13 @@ pub(super) fn encoded(f: &mut Fields) -> Result<()> {
     f.label("command", name);
     match command {
         0x05 | 0x06 | 0x0D | 0x13 | 0x14 => {
-            layout!(f, graphic_type:u8, graphic:u32, x_type:u8, x:i32, y_type:u8, y:i32);
+            layout!(f, graphic_type: u8, graphic: u32, x_type: u8, x: i32, y_type: u8, y: i32);
             if matches!(command, 0x05 | 0x13 | 0x14) {
-                layout!(f, z_type:u8, z:i32);
+                layout!(f, z_type: u8, z: i32);
             }
         }
-        0x12 => layout!(f, level_type:u8, level:u32),
-        0x19 => layout!(f, ability_type:u8, ability:u32),
+        0x12 => layout!(f, level_type: u8, level: u32),
+        0x19 => layout!(f, ability_type: u8, ability: u32),
         _ if name == "UNKNOWN" => return f.tail("arguments"),
         _ => {}
     }
@@ -338,14 +338,14 @@ pub(super) fn krrios(f: &mut Fields, outgoing: bool) -> Result<()> {
     );
     match (action, outgoing) {
         (0 | 0xFF, true) => {}
-        (1, true) => layout!(f, locations:boolean),
-        (0xFE, false) => layout!(f, disallowed_features:mask(8, masks::ASSISTANT)),
+        (1, true) => layout!(f, locations: boolean),
+        (0xFE, false) => layout!(f, disallowed_features: mask(8, masks::ASSISTANT)),
         (1 | 2, false) => {
             let locations = action == 1 || f.boolean("locations")? != 0;
             f.until_zero("members", 4, |f| {
                 f.u32("serial")?;
                 if locations {
-                    layout!(f, x:u16, y:u16, map:u8);
+                    layout!(f, x: u16, y: u16, map: u8);
                     if action == 2 {
                         f.u8("hits")?;
                     }

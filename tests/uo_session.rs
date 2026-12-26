@@ -526,6 +526,10 @@ async fn uo_legacy_uncompressed_with_interactive_choices() {
         world.read_exact(&mut play).await.unwrap();
         assert_eq!(&play[5..11], b"Scout\0");
         assert_eq!(&play[65..69], &[0, 0, 0, 2]);
+        let confirm = fixtures::server_frames()
+            .find(|frame| frame.class == "LoginConfirm")
+            .unwrap();
+        world.write_all(&confirm.raw).await.unwrap();
         // An idle popup is advisory. A character-in-world error ends the session.
         world
             .write_all(&[0x55, 0x53, 7, 0x73, 42, 0x53, 5])
@@ -542,6 +546,14 @@ async fn uo_legacy_uncompressed_with_interactive_choices() {
                 )
             })
             .await;
+        let confirm = session
+            .packets
+            .iter()
+            .find(|packet| packet.metadata.packet_name == "LOGIN_CONFIRM")
+            .unwrap();
+        let fields: serde_json::Value = serde_json::from_str(&confirm.content.json).unwrap();
+        assert_eq!(fields["name"], "Scout");
+        assert_eq!(fields["is_self"], true);
         assert!(
             session
                 .packets
@@ -612,7 +624,7 @@ async fn uo_creation_is_opt_in_and_requires_an_empty_character_list() {
             if create && !occupied {
                 let mut packet = [0; 106];
                 world.read_exact(&mut packet).await.unwrap();
-                assert_eq!(packet[0], 0xF8);
+                assert_eq!(packet[..10], fixtures::hex("F8 EDEDEDED FFFFFFFF 00"));
                 assert_eq!(&packet[10..16], b"Scout\0");
                 assert_eq!(packet[54], 1);
                 assert_eq!(&packet[70..74], &[2, 45, 35, 10]);

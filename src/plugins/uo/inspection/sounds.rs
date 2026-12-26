@@ -141,8 +141,8 @@ fn read_uop(mut file: File, names: &mut Names) -> anyhow::Result<()> {
             }
         }
     }
-    drop(index);
-    // UOP entries are keyed by file path, not by their position in the index.
+
+    // UOP entries are keyed by file path. Each lookup seeks to its own offset.
     for id in 0..=u16::MAX {
         if entries.is_empty() {
             break;

@@ -1,8 +1,10 @@
 use serde_json::{Value, json};
 use std::fs;
+use std::sync::Arc;
+use tokio::sync::RwLock;
 
-use crate::client::{Packet, PacketType};
-use crate::plugins::uo::{config::Config, network, protocol};
+use crate::client::{CtxMap, HandlerOutput, Packet, PacketHandler, PacketType, Request};
+use crate::plugins::uo::{config::Config, game::world, network, protocol};
 
 use super::Inspector;
 
@@ -20,7 +22,9 @@ fn incoming(inspector: &mut Inspector, config: &Config, data: &[u8]) -> (Packet,
     assert_eq!(packet.metadata.packet_size, data.len());
     protocol::inspect_incoming(&mut packet, config).unwrap();
     let before = packet.clone();
-    inspector.annotate(&mut packet, config).unwrap();
+    if let Some(changes) = inspector.annotate(&mut packet, config).unwrap() {
+        inspector.apply(changes);
+    }
     assert_eq!(packet.content.body, before.content.body);
     assert_eq!(packet.metadata.packet_name, before.metadata.packet_name);
     let json: Value = serde_json::from_str(&packet.content.json).unwrap();
@@ -52,6 +56,103 @@ fn properties(id: u32, cliloc: u32, args: &str) -> Vec<u8> {
     body.extend(bytes);
     body.extend([0; 4]);
     protocol::frame(0xD6, true, &body).unwrap()
+}
+
+fn world_context(cfg: &Arc<Config>) -> Arc<RwLock<CtxMap>> {
+    let mut ctx = CtxMap::default();
+    ctx.insert(cfg.clone());
+    ctx.insert(Inspector::default());
+    Arc::new(RwLock::new(ctx))
+}
+
+async fn handle(context: &Arc<RwLock<CtxMap>>, data: &[u8]) -> (Value, Vec<HandlerOutput>) {
+    let cfg = Config::shared(&*context.read().await).unwrap().clone();
+    let mut packet = network::read_packet(data, PacketType::Incoming, &cfg).unwrap();
+    let output = world::Handler
+        .handle(&mut packet, context.clone())
+        .await
+        .unwrap();
+    (serde_json::from_str(&packet.content.json).unwrap(), output)
+}
+
+fn apply(ctx: &mut CtxMap, mut outputs: Vec<HandlerOutput>) {
+    let [HandlerOutput::Requests(requests)] = outputs.as_mut_slice() else {
+        panic!("Expected a context update");
+    };
+    let [Request::SetContext(callback)] = requests.as_mut_slice() else {
+        panic!("Expected SetContext");
+    };
+    callback.take().unwrap()(ctx);
+}
+
+#[tokio::test]
+async fn login_packets_can_be_annotated_before_world_setup() {
+    let mut ctx = CtxMap::default();
+    ctx.insert(Arc::new(config()));
+    let context = Arc::new(RwLock::new(ctx));
+
+    let (mobile, output) = handle(&context, &MOVING).await;
+
+    assert_eq!(mobile["body_name"], "Dog");
+    assert!(output.is_empty());
+    assert!(context.read().await.get::<Inspector>().is_none());
+}
+
+#[tokio::test]
+async fn world_objects_and_lookups_change_only_on_set_context() {
+    let cfg = Arc::new(config());
+    let context = world_context(&cfg);
+    let swing = [0x2F, 0, 0, 0, 0x49, 0x41, 0, 0, 0, 42];
+
+    let (mobile, create) = handle(&context, &MOVING).await;
+    assert_eq!(mobile["body_name"], "Dog");
+    let (before, output) = handle(&context, &swing).await;
+    assert!(before.get("attacker_name").is_none());
+    assert!(output.is_empty());
+    {
+        let mut ctx = context.write().await;
+        let inspector = ctx.get_mut::<Inspector>().unwrap();
+        assert!(inspector.next_query(&cfg).unwrap().is_none());
+        apply(&mut ctx, create);
+    }
+
+    let (_, rename) = handle(&context, &mobile_name("Scout")).await;
+    assert_eq!(handle(&context, &swing).await.0["attacker_name"], "Dog");
+    apply(&mut *context.write().await, rename);
+    let (removed, remove) = handle(&context, &REMOVE).await;
+    assert_eq!(removed["name"], "Scout");
+    assert_eq!(handle(&context, &swing).await.0["attacker_name"], "Scout");
+    apply(&mut *context.write().await, remove);
+    assert!(
+        handle(&context, &swing)
+            .await
+            .0
+            .get("attacker_name")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn set_context_does_not_restore_already_sent_queries() {
+    let cfg = Arc::new(config());
+    let context = world_context(&cfg);
+    let (_, first) = handle(&context, &MOVING).await;
+    apply(&mut *context.write().await, first);
+
+    let mut other = MOVING;
+    other[4] += 1;
+    let (_, second) = handle(&context, &other).await;
+    let mut ctx = context.write().await;
+    let next = |ctx: &mut CtxMap| {
+        ctx.get_mut::<Inspector>()
+            .unwrap()
+            .next_query(&cfg)
+            .unwrap()
+    };
+    assert_eq!(next(&mut ctx).unwrap().content.body, MOVING[1..5]);
+    apply(&mut ctx, second);
+    assert_eq!(next(&mut ctx).unwrap().content.body, other[1..5]);
+    assert!(next(&mut ctx).is_none());
 }
 
 #[test]
@@ -273,6 +374,29 @@ fn nested_mobile_equipment_combat_and_map_change() {
     let (_, removed) = incoming(&mut session, &cfg, &REMOVE);
     assert!(removed.get("name").is_none());
     assert!(removed.get("last_position").is_none());
+}
+
+#[test]
+fn property_requests_use_single_or_batched_serials() {
+    let mut cfg = config();
+    let mut session = Inspector::default();
+
+    for serial in 1..=18 {
+        incoming(&mut session, &cfg, &[0xDC, 0, 0, 0, serial, 0x40, 0, 0, 3]);
+    }
+
+    cfg.game.version = [5, 0, 8, 0];
+    let legacy = session.next_query(&cfg).unwrap().unwrap();
+    assert_eq!(legacy.content.body, [0, 0x10, 0, 0, 0, 1]);
+
+    cfg.game.version = [5, 0, 9, 0];
+    let batch = session.next_query(&cfg).unwrap().unwrap();
+    let serials: Vec<_> = (2u32..=17).flat_map(u32::to_be_bytes).collect();
+    assert_eq!(batch.content.body, serials);
+
+    let last = session.next_query(&cfg).unwrap().unwrap();
+    assert_eq!(last.content.body, 18u32.to_be_bytes());
+    assert!(session.next_query(&cfg).unwrap().is_none());
 }
 
 #[test]

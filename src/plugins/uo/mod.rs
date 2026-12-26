@@ -18,7 +18,6 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 
 use crate::client::prelude::*;
-use crate::plugins::uo::network::packets;
 use crate::plugins::uo::opcodes::Opcode;
 
 fn message(msg_type: MsgType, text: String) -> HandlerOutput {
@@ -34,7 +33,7 @@ fn select<T, F>(
 ) -> anyhow::Result<Vec<HandlerOutput>>
 where
     T: Send + Sync + 'static,
-    F: FnOnce(T) -> anyhow::Result<Packet> + Send + Sync + 'static,
+    F: FnOnce(T) -> anyhow::Result<Vec<HandlerOutput>> + Send + Sync + 'static,
 {
     let stop = |reason| {
         vec![
@@ -57,10 +56,12 @@ where
             .into_iter()
             .nth(*index)
             .ok_or_else(|| anyhow::anyhow!("Invalid {kind} selection"))?;
-        Ok(vec![
-            message(MsgType::Info, format!("Selected {kind} \"{name}\"")),
-            packets(vec![build(value)?]),
-        ])
+        let mut outputs = vec![message(
+            MsgType::Info,
+            format!("Selected {kind} \"{name}\""),
+        )];
+        outputs.extend(build(value)?);
+        Ok(outputs)
     };
 
     if pattern.is_empty() {
