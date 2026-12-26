@@ -153,3 +153,49 @@ impl ProcessorPlugin for Processors {
         PLUGIN_LABEL
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plugins::uo::opcodes::Opcode;
+
+    #[tokio::test]
+    async fn login_complete_sets_world_state_before_ready_and_disconnect_clears_it() {
+        let config: Config = toml::from_str(include_str!("../connection.toml")).unwrap();
+        let plugin = GamePlugin::new(&config);
+        let mut ctx = CtxMap::default();
+        ctx.insert(Arc::new(config));
+        ctx.insert(Inspector::default());
+        ctx.insert(42u32);
+        let context = Arc::new(RwLock::new(ctx));
+        let mut packet = Packet::default();
+        packet.set_opcode(PacketOpcode::U8(Opcode::LOGIN_COMPLETE));
+        let mut outputs = init::InitProcessor::default()
+            .process(&mut packet, context.clone())
+            .await
+            .unwrap()
+            .unwrap();
+        let [
+            HandlerOutput::Requests(update),
+            HandlerOutput::Requests(ready),
+            ..,
+        ] = outputs.as_mut_slice()
+        else {
+            panic!("Expected a context update followed by Ready");
+        };
+        assert!(matches!(ready[..], [Request::Ready]));
+        let [Request::SetContext(callback)] = update.as_mut_slice() else {
+            panic!("Expected SetContext");
+        };
+        let mut ctx = context.write().await;
+        assert!(ctx.get::<InWorld>().is_none());
+        callback.take().unwrap()(&mut ctx);
+        assert!(ctx.get::<InWorld>().is_some());
+
+        plugin.on_disconnect(&DisconnectReason::Requested, &mut ctx);
+        assert!(ctx.get::<InWorld>().is_none());
+        assert!(ctx.get::<Inspector>().is_none());
+        assert!(ctx.get::<Arc<Config>>().is_none());
+        assert_eq!(ctx.get::<u32>(), Some(&42));
+    }
+}

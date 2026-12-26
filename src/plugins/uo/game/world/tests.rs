@@ -6,6 +6,7 @@ async fn decode(opcode: u8, body: Vec<u8>, version: [u8; 4]) -> (Packet, Value) 
     config.game.version = version;
     let mut ctx = CtxMap::default();
     ctx.insert(Arc::new(config));
+    ctx.insert(Inspector::default());
     let mut packet = Packet::default();
     packet.set_opcode(PacketOpcode::U8(opcode));
     packet.set_body(body);

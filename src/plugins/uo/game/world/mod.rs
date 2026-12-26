@@ -46,13 +46,20 @@ impl PacketHandler for Handler {
     ) -> anyhow::Result<Vec<HandlerOutput>> {
         let config = Config::shared(&*context.read().await)?.clone();
         crate::plugins::uo::protocol::inspect_incoming(packet, &config)?;
-        context
-            .write()
-            .await
-            .entry::<Inspector>()
-            .or_default()
-            .annotate(packet, &config)?;
-        Ok(vec![])
+        let changes = {
+            let ctx = context.read().await;
+            Inspector::get(&ctx)?.annotate(packet, &config)?
+        };
+        let Some(changes) = changes else {
+            return Ok(vec![]);
+        };
+        Ok(vec![HandlerOutput::Requests(vec![Request::SetContext(
+            Some(Box::new(move |ctx| {
+                if let Some(inspector) = ctx.get_mut::<Inspector>() {
+                    inspector.apply(changes);
+                }
+            })),
+        )])])
     }
 }
 

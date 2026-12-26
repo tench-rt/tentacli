@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use super::{Catalog, View, catalog::body_name, labels};
 use crate::client::Packet;
@@ -47,9 +47,9 @@ impl Model {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Identity {
-    name: Option<String>,
+    name: Option<Arc<str>>,
     model: Option<Model>,
     position: Option<(u16, u16, i16)>,
     removed: bool,
@@ -64,10 +64,42 @@ pub(super) struct Objects {
     tick: u64,
     names: BTreeSet<u32>,
     properties: BTreeSet<u32>,
+    pub(super) selected_name: Option<Arc<str>>,
+    location: Location,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Location {
     player: Option<u32>,
-    pub(super) selected_name: Arc<OnceLock<String>>,
     position: Option<(u16, u16)>,
     map: Option<u32>,
+}
+
+impl Location {
+    fn map_name(&self) -> Option<&'static str> {
+        self.map.and_then(|m| labels::MAPS.get(m as usize)).copied()
+    }
+}
+
+enum QueryChange {
+    RequestName(u32),
+    RequestProperties(u32),
+    CancelName(u32),
+    CancelProperties(u32),
+}
+
+#[derive(Default)]
+pub(in crate::plugins::uo) struct ObjectChanges {
+    entries: HashMap<u32, Identity>,
+    location: Location,
+    queries: Vec<QueryChange>,
+}
+
+// Nested records in one packet can refer to an earlier record. Read those
+// changes first, and only copy an identity when the packet touches it.
+struct Observation<'a> {
+    objects: &'a Objects,
+    changes: ObjectChanges,
 }
 
 fn serial(row: &View, key: &str) -> Option<u32> {
@@ -90,46 +122,51 @@ fn name(text: &str) -> Option<&str> {
 }
 
 impl Objects {
-    // Keep requests separate from passive decoding. Prefer a shard's advertised
-    // tooltip over a name request when both arrive in the same update.
-    pub fn schedule(&mut self, row: &View, opcode: u8) {
-        const LIMIT: usize = 512;
-        if opcode == Opcode::PROPERTY_LIST_INFO {
-            if let (Some(id), Some(hash)) = (serial(row, "serial"), row.number("hash"))
-                && self.properties.len() < LIMIT
-            {
-                let entry = self.active(id);
-                // ServUO sets bit 30 in 0xDC but omits it from the 0xD6 reply.
-                if entry.revision != Some(hash) && entry.revision != Some(hash & !0x4000_0000) {
-                    entry.revision = Some(hash);
-                    self.properties.insert(id);
-                }
+    pub fn observe(&self, row: &mut View, opcode: u8, version: [u8; 4]) -> Option<ObjectChanges> {
+        let mut observation = Observation {
+            objects: self,
+            changes: ObjectChanges {
+                location: self.location,
+                ..ObjectChanges::default()
+            },
+        };
+        observation.annotate(row, opcode, version);
+        observation.schedule(row, opcode);
+        let changes = observation.changes;
+        (changes.location != self.location
+            || !changes.entries.is_empty()
+            || !changes.queries.is_empty())
+        .then_some(changes)
+    }
+
+    pub fn apply(&mut self, changes: ObjectChanges) {
+        // Shards don't always send removal for contents of closed containers.
+        const LIMIT: usize = 16384;
+        if self.location.map.is_some() && self.location.map != changes.location.map {
+            self.known.clear();
+            self.names.clear();
+            self.properties.clear();
+            self.tick = 0;
+        }
+        self.location = changes.location;
+        for (id, mut entry) in changes.entries {
+            if self.known.len() >= LIMIT {
+                let oldest = self.tick.saturating_sub((LIMIT / 2) as u64);
+                self.known.retain(|_, entry| entry.seen > oldest);
             }
-        } else if matches!(
-            opcode,
-            Opcode::MOBILE_INCOMING
-                | Opcode::MOBILE_INCOMING_NEW
-                | Opcode::MOBILE_MOVING
-                | Opcode::MOBILE_MOVING_NEW
-        ) && self.names.len() < LIMIT
-        {
-            let mobile = row
-                .fields
-                .get("mobile")
-                .and_then(Value::as_object)
-                .unwrap_or(row.fields);
-            if let Some(id) = mobile
-                .get("serial")
-                .and_then(Value::as_u64)
-                .and_then(|v| u32::try_from(v).ok())
-                && id < FIRST_ITEM
-                && let Some(entry) = self.known.get_mut(&id)
-                && entry.name.is_none()
-                && !entry.queried
-            {
-                entry.queried = true;
-                self.names.insert(id);
-            }
+            self.tick += 1;
+            entry.seen = self.tick;
+            self.known.insert(id, entry);
+        }
+        // The query task may have drained the queues since packet inspection.
+        // Apply only this packet's additions and cancellations.
+        for change in changes.queries {
+            match change {
+                QueryChange::RequestName(id) => self.names.insert(id),
+                QueryChange::RequestProperties(id) => self.properties.insert(id),
+                QueryChange::CancelName(id) => self.names.remove(&id),
+                QueryChange::CancelProperties(id) => self.properties.remove(&id),
+            };
         }
     }
 
@@ -167,39 +204,84 @@ impl Objects {
         }
         Ok(None)
     }
+}
 
-    fn record(&mut self, id: u32) -> &mut Identity {
-        // Shards don't always send removal for contents of closed containers.
-        const LIMIT: usize = 16384;
-        if self.known.len() >= LIMIT {
-            let oldest = self.tick.saturating_sub((LIMIT / 2) as u64);
-            self.known.retain(|_, entry| entry.seen > oldest);
-        }
-        self.tick += 1;
-        let entry = self.known.entry(id).or_default();
-        entry.seen = self.tick;
-        entry
+impl Observation<'_> {
+    fn get(&self, id: u32) -> Option<&Identity> {
+        self.changes
+            .entries
+            .get(&id)
+            .or_else(|| self.objects.known.get(&id))
     }
 
-    // Keep a removed identity in the bounded registry for duplicate removals
-    // and late replies. A fresh appearance may reuse the same serial.
+    fn record(&mut self, id: u32) -> &mut Identity {
+        self.changes
+            .entries
+            .entry(id)
+            .or_insert_with(|| self.objects.known.get(&id).cloned().unwrap_or_default())
+    }
+
+    // Keep a removed identity for duplicate removals and late replies.
+    // A fresh appearance may reuse the same serial.
     fn active(&mut self, id: u32) -> &mut Identity {
         let entry = self.record(id);
         if entry.removed {
-            *entry = Identity {
-                seen: entry.seen,
-                ..Identity::default()
-            };
+            *entry = Identity::default();
         }
         entry
+    }
+
+    // Keep requests separate from passive decoding. Prefer a shard's advertised
+    // tooltip over a name request when both arrive in the same update.
+    fn schedule(&mut self, row: &View, opcode: u8) {
+        const LIMIT: usize = 512;
+        if opcode == Opcode::PROPERTY_LIST_INFO {
+            if let (Some(id), Some(hash)) = (serial(row, "serial"), row.number("hash"))
+                && self.objects.properties.len() < LIMIT
+            {
+                let entry = self.active(id);
+                // ServUO sets bit 30 in 0xDC but omits it from the 0xD6 reply.
+                if entry.revision != Some(hash) && entry.revision != Some(hash & !0x4000_0000) {
+                    entry.revision = Some(hash);
+                    self.changes
+                        .queries
+                        .push(QueryChange::RequestProperties(id));
+                }
+            }
+        } else if matches!(
+            opcode,
+            Opcode::MOBILE_INCOMING
+                | Opcode::MOBILE_INCOMING_NEW
+                | Opcode::MOBILE_MOVING
+                | Opcode::MOBILE_MOVING_NEW
+        ) && self.objects.names.len() < LIMIT
+        {
+            let mobile = row
+                .fields
+                .get("mobile")
+                .and_then(Value::as_object)
+                .unwrap_or(row.fields);
+            if let Some(id) = mobile
+                .get("serial")
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                && id < FIRST_ITEM
+                && self
+                    .get(id)
+                    .is_some_and(|entry| entry.name.is_none() && !entry.queried)
+            {
+                self.record(id).queried = true;
+                self.changes.queries.push(QueryChange::RequestName(id));
+            }
+        }
     }
 
     fn remember_name(&mut self, row: &View, text: Option<&str>) {
         if let Some(id) = serial(row, "serial")
             && let Some(value) = text.and_then(name)
         {
-            self.record(id).name = Some(value.to_owned());
-            self.names.remove(&id);
+            self.record(id).name = Some(value.into());
+            self.changes.queries.push(QueryChange::CancelName(id));
         }
     }
 
@@ -224,14 +306,14 @@ impl Objects {
             return;
         };
         let removing = opcode == Opcode::REMOVE_OBJECT;
-        if let Some(entry) = self.known.get_mut(&id).filter(|e| removing || !e.removed) {
-            self.tick += 1;
-            entry.seen = self.tick;
+        if self.get(id).is_some_and(|entry| removing || !entry.removed) {
+            let map = self.changes.location.map_name();
+            let entry = self.record(id);
             entry.removed = removing;
             if removing && let Some((x, y, z)) = entry.position {
                 let mut position = json!({ "x": x, "y": y, "z": z });
-                if let Some(map) = self.map.and_then(|m| labels::MAPS.get(m as usize)) {
-                    position["map_name"] = (*map).into();
+                if let Some(map) = map {
+                    position["map_name"] = map.into();
                 }
                 row.info("serial", "last_position", position);
             }
@@ -239,7 +321,7 @@ impl Objects {
                 model.describe(row, removing);
             }
             if let Some(value) = &entry.name {
-                row.info("serial", "name", value.as_str());
+                row.info("serial", "name", value.as_ref());
             }
         }
         if matches!(
@@ -253,8 +335,7 @@ impl Objects {
             let kind = if id < FIRST_ITEM { "Mobile" } else { "Item" };
             row.info("serial", "object_type", kind);
             let identified = self
-                .known
-                .get(&id)
+                .get(id)
                 .is_some_and(|entry| entry.name.is_some() || entry.model.is_some());
             let description = match (id < FIRST_ITEM, identified) {
                 (true, false) => {
@@ -265,18 +346,18 @@ impl Objects {
                 (false, true) => "Remove an item from view.",
             };
             row.info("object_type", "description", description);
-            self.names.remove(&id);
-            self.properties.remove(&id);
+            self.changes.queries.push(QueryChange::CancelName(id));
+            self.changes.queries.push(QueryChange::CancelProperties(id));
         }
         row.add("serial", "serial_hex", format!("0x{id:08X}"));
-        if self.player == Some(id) {
+        if self.changes.location.player == Some(id) {
             row.info("serial", "is_self", true);
         }
     }
 
     fn reference(&self, row: &mut View, key: &str) {
         let Some(id) = serial(row, key) else { return };
-        let Some(entry) = self.known.get(&id).filter(|e| !e.removed) else {
+        let Some(entry) = self.get(id).filter(|e| !e.removed) else {
             return;
         };
         let label = entry
@@ -293,12 +374,13 @@ impl Objects {
         let (Some(x), Some(y)) = (row.id("x"), row.id("y")) else {
             return;
         };
-        if let Some(map) = self.map.and_then(|m| labels::MAPS.get(m as usize)) {
-            row.info("z", "map_name", *map);
+        let location = &mut self.changes.location;
+        if let Some(map) = location.map_name() {
+            row.info("z", "map_name", map);
         }
-        if self.player.is_some() && self.player == serial(row, "serial") {
-            self.position = Some((x, y));
-        } else if let Some((px, py)) = self.position {
+        if location.player.is_some() && location.player == serial(row, "serial") {
+            location.position = Some((x, y));
+        } else if let Some((px, py)) = location.position {
             row.info("y", "distance_tiles", x.abs_diff(px).max(y.abs_diff(py)));
         }
     }
@@ -308,12 +390,11 @@ impl Objects {
         labels::mobile(row, version);
         if let Some(body) = row.id("body") {
             self.remember_model(row, Model::Mobile(body));
-            if let Some(id) = self.player
+            if let Some(id) = self.changes.location.player
                 && serial(row, "serial") == Some(id)
-                && let Some(entry) = self.known.get_mut(&id)
-                && entry.name.is_none()
+                && let Some(name) = &self.objects.selected_name
             {
-                entry.name = self.selected_name.get().cloned();
+                self.record(id).name.get_or_insert_with(|| name.clone());
             }
         }
     }
@@ -376,7 +457,7 @@ impl Objects {
     fn properties(&mut self, row: &mut View) {
         if let Some(id) = serial(row, "serial") {
             self.record(id).revision = row.number("properties_hash");
-            self.properties.remove(&id);
+            self.changes.queries.push(QueryChange::CancelProperties(id));
         }
         row.each("properties", super::properties::annotate);
         let Some(first) = row.fields.get("properties").and_then(|v| v.get(0)) else {
@@ -392,7 +473,7 @@ impl Objects {
         self.remember_name(row, label);
     }
 
-    pub fn observe(&mut self, row: &mut View, opcode: u8, version: [u8; 4]) {
+    fn annotate(&mut self, row: &mut View, opcode: u8, version: [u8; 4]) {
         match opcode {
             Opcode::MOBILE_INCOMING | Opcode::MOBILE_INCOMING_NEW => {
                 // Older versions have a flat layout, modern 0x78 nests the mobile.
@@ -411,17 +492,19 @@ impl Objects {
                 });
             }
             Opcode::LOGIN_CONFIRM => {
-                self.player = serial(row, "serial");
+                self.changes.location.player = serial(row, "serial");
                 self.mobile(row, version);
             }
             Opcode::MOVE_REJECT | Opcode::SERVER_CHANGE => {
-                self.position = row.id("x").zip(row.id("y"));
-                if let Some(entry) = self.player.and_then(|id| self.known.get_mut(&id)) {
-                    entry.position = world_position(row);
+                self.changes.location.position = row.id("x").zip(row.id("y"));
+                if let Some(id) = self.changes.location.player
+                    && self.get(id).is_some()
+                {
+                    self.record(id).position = world_position(row);
                 }
             }
             // The acknowledgement alone does not include the new coordinates.
-            Opcode::MOVE_ACK => self.position = None,
+            Opcode::MOVE_ACK => self.changes.location.position = None,
             Opcode::MOBILE_UPDATE | Opcode::MOBILE_MOVING | Opcode::MOBILE_MOVING_NEW => {
                 self.mobile(row, version)
             }
@@ -497,16 +580,10 @@ impl Objects {
             }
             Opcode::EXTENDED_COMMAND if row.number("command") == Some(8) => {
                 let map = row.number("map");
-                if self.map.is_none() {
-                    self.map = map;
-                } else if self.map != map {
-                    *self = Self {
-                        player: self.player,
-                        selected_name: self.selected_name.clone(),
-                        map,
-                        ..Self::default()
-                    };
+                if self.changes.location.map.is_some() && self.changes.location.map != map {
+                    self.changes.location.position = None;
                 }
+                self.changes.location.map = map;
             }
             _ => {}
         }

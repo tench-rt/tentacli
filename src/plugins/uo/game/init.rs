@@ -110,8 +110,10 @@ impl PacketHandler for Handler {
                 return Ok(vec![packets(vec![reply.pack()?])]);
             }
             Opcode::LOGIN_COMPLETE => {
-                context.write().await.insert(InWorld);
                 return Ok(vec![
+                    HandlerOutput::Requests(vec![Request::SetContext(Some(Box::new(|ctx| {
+                        ctx.insert(InWorld);
+                    })))]),
                     HandlerOutput::Requests(vec![Request::Ready]),
                     message(MsgType::Success, "Entered the UO world".into()),
                 ]);

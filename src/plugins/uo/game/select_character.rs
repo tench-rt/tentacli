@@ -9,6 +9,7 @@ use crate::plugins::uo::config::Config;
 use crate::plugins::uo::fields::{FixedString, Skip, ipv4};
 use crate::plugins::uo::inspection::Inspector;
 use crate::plugins::uo::inspection::masks;
+use crate::plugins::uo::network::packets;
 use crate::plugins::uo::opcodes::Opcode;
 use crate::plugins::uo::{message, select};
 
@@ -132,7 +133,7 @@ impl PacketHandler for Handler {
         packet: &mut Packet,
         context: Arc<RwLock<CtxMap>>,
     ) -> anyhow::Result<Vec<HandlerOutput>> {
-        let mut ctx = context.write().await;
+        let ctx = context.read().await;
         let config = Config::shared(&ctx)?.clone();
         let stop = |reason: &str| {
             vec![
@@ -143,8 +144,8 @@ impl PacketHandler for Handler {
         let Ok((slots, city)) = read_list(packet, config.game.version) else {
             return Ok(stop("Invalid character list. Check the UO client version"));
         };
-        let inspector = ctx.entry::<Inspector>().or_default();
-        inspector.annotate(packet, &config)?;
+        Inspector::get(&ctx)?.annotate(packet, &config)?;
+        drop(ctx);
         if !self.select {
             return Ok(vec![]);
         }
@@ -169,15 +170,14 @@ impl PacketHandler for Handler {
             .map(|(index, slot)| (slot.name.text().into_owned(), (index as u32, slot.name)))
             .collect();
 
-        let selected_name = inspector.selected_name();
         select(
             super::PLUGIN_LABEL,
             "character",
             &config.autoselect.character_name,
             choices,
             move |(slot, name)| {
-                let _ = selected_name.set(name.text().into_owned());
-                Outgoing {
+                let selected_name = name.text().into_owned();
+                let packet = Outgoing {
                     marker: 0xEDED_EDED,
                     name,
                     reserved: 0,
@@ -186,7 +186,17 @@ impl PacketHandler for Handler {
                     slot,
                     client_ip: ip.into(),
                 }
-                .pack()
+                .pack()?;
+                Ok(vec![
+                    HandlerOutput::Requests(vec![Request::SetContext(Some(Box::new(
+                        move |ctx| {
+                            if let Some(inspector) = ctx.get_mut::<Inspector>() {
+                                inspector.select_character(selected_name);
+                            }
+                        },
+                    )))]),
+                    packets(vec![packet]),
+                ])
             },
         )
     }

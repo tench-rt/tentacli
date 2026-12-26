@@ -7,6 +7,7 @@ use tokio::sync::RwLock;
 use crate::client::prelude::*;
 use crate::plugins::uo::config::Config;
 use crate::plugins::uo::fields::FixedString;
+use crate::plugins::uo::network::packets;
 use crate::plugins::uo::opcodes::Opcode;
 use crate::plugins::uo::select;
 
@@ -61,7 +62,7 @@ impl PacketHandler for Handler {
             "shard",
             &config.autoselect.shard_name,
             choices,
-            |index| Outgoing { index }.pack(),
+            |index| Ok(vec![packets(vec![Outgoing { index }.pack()?])]),
         )
     }
 }
