@@ -3,6 +3,7 @@
 //! This module contains first-party plugins shipped with Tentacli.
 //!
 //! - `wow` — World of Warcraft protocol implementations
+//! - `uo` — Ultima Online Classic protocol (feature: `uo`)
 //! - `core` — Core system plugin (request handling, echo dispatch, shutdown wiring)
 //! - `tui` — Terminal UI frontend (feature: `tui`)
 //! - `dbg_ui` — Debug UI frontend (feature: `dbg-ui`)
@@ -18,6 +19,8 @@ pub mod dbg_ui;
 pub mod replay;
 #[cfg(feature = "tui")]
 pub mod tui;
+#[cfg(feature = "uo")]
+pub mod uo;
 #[cfg(feature = "websocket")]
 pub mod websocket;
 pub mod wow;

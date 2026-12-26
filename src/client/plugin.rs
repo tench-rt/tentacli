@@ -561,9 +561,13 @@ where
         context: &SharedContext,
     ) -> Result<Packet, AttemptError> {
         let mut chunk = [0; 4096];
+        let mut count = 0;
         loop {
             let result = {
                 let ctx = context.read().await;
+                if count > 0 {
+                    reader.append(buffer, &chunk[..count], &ctx)?;
+                }
                 reader.read(buffer, &ctx)
             };
             match result {
@@ -580,11 +584,10 @@ where
                 Err(error) if reader.is_incomplete(&error) => {}
                 Err(error) => return Err(AttemptError::Local(error)),
             }
-            let count = rx.read(&mut chunk).await.map_err(AttemptError::transport)?;
+            count = rx.read(&mut chunk).await.map_err(AttemptError::transport)?;
             if count == 0 && matches!(self.protocol(), Protocol::TCP) {
                 return Err(AttemptError::Disconnected(DisconnectReason::PeerClosed));
             }
-            buffer.extend_from_slice(&chunk[..count]);
         }
     }
 

@@ -402,6 +402,13 @@ pub trait Processor: Send + Sync {
 }
 
 pub trait BytesRead: Send + Sync {
+    /// Append a transport chunk to the framing buffer. Stream codecs can decode
+    /// here when compression boundaries are independent of packet boundaries.
+    fn append(&mut self, buffer: &mut Vec<u8>, chunk: &[u8], _: &CtxMap) -> anyhow::Result<()> {
+        buffer.extend_from_slice(chunk);
+        Ok(())
+    }
+
     /// Return UnexpectedEof for partial frames. Override for custom framing errors.
     fn is_incomplete(&self, error: &anyhow::Error) -> bool {
         error
