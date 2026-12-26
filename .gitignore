@@ -7,3 +7,4 @@
 Cargo.lock
 *.zip
 *.orig
+/AGENTS.md

@@ -1,11 +1,10 @@
-## Tentacli
+# Tentacli
 
-Tentacli is a framework for exploring how network protocols work, extended through plugins.
+Tentacli is a plugin-based framework for exploring network protocols. It connects directly to one or more servers as a client and shows only its own traffic.
 
-It runs as a client application that connects directly to a server (or multiple servers), reads and sends packets according to defined rules, and presents the protocol in a human-readable form.
+Inspect decoded fields alongside raw packet bytes in **WoW WotLK** or [**Ultima Online Classic**](src/plugins/uo/PROTOCOL.md#connecting-to-a-shard). The UO plugin requires a shard that accepts unencrypted connections.
 
-Tentacli is not a sniffer or a MITM tool.  
-It does not intercept third-party traffic — it participates in the protocol as a full-fledged endpoint.
+![Tentacli packet inspector](https://github.com/user-attachments/assets/ce5b7565-ec3f-4955-a78f-1f085724b318)
 
 On top of Tentacli, you can build automated clients that share a common context.  
 The context (`anymap2`) is shared across all plugins and connections, used to store protocol state and processing logic, and is available for both read and write access at runtime (`Arc<RwLock<CtxMap>>`).
@@ -17,9 +16,7 @@ Tentacli can be used, for example:
 
 The architecture does not lock you into a fixed set of use cases — what you build is defined by the plugins you write and the packet processing logic you attach.
 
-![Image](https://github.com/user-attachments/assets/9f753516-2a2c-41fe-865f-b92dbc963a41)
-
-# History
+## History
 
 Tentacli began as a console-based World of Warcraft client, built to study protocol behavior from the client side.
 
@@ -38,8 +35,7 @@ The result is a framework capable of hosting multiple independent TCP/UDP connec
 
 ## How Tentacli Is Structured
 
-The core is a runtime responsible for launching and coordinating plugins.  
-There are three types of plugins:
+The core coordinates three types of plugins and [automatically reconnects](src/client/RECONNECTING.md) after temporary network failures. Each network plugin can customize its retry policy.
 
 ---
 
@@ -90,47 +86,6 @@ It does not work with raw bytes or protocol data directly, but operates on event
 
 ---
 
-## Reconnecting
-
-Each network label has a persistent command receiver. A static address starts immediately.
-A dynamic address arrives through `Request::Connect(label, address)` or `Echo::Connect(address)`.
-`Drop` closes the current attempt and cancels pending retries. A later `Echo::Reconnect`
-reuses the last address. Shutdown cancels every label.
-
-- Override `NetworkPlugin::reconnect_policy` to configure timeouts and backoff. Defaults are a
-  10 s connect timeout, a 30 s write timeout and no read or initialization timeout.
-  Retry delays start at 2 s, double up to 60 s and vary downwards by up to 20%.
-  The failure count resets after 60 s of stable operation.
-- With an initialization timeout, emit `Request::Ready` after the handshake. Waiting for
-  `Request::InitChoice` pauses this timeout. For a protocol-specific wait, emit
-  `Request::PauseInitialization` and then `Request::ResumeInitialization` to continue
-  with the remaining time. Repeated pauses or resumes have no effect. The optional
-  read timeout applies to complete packets after readiness, including on UDP.
-- Emit `Request::Disconnect(code)` for a protocol failure. The code belongs to the plugin.
-  `NetworkPlugin::recovery_action` selects `Stop`, `Retry`, `RetryAfter(duration)` or
-  `RestartFrom(label)`. By default transient transport failures retry and protocol errors stop.
-- Each attempt gets new readers, serializers, processors and packet queues. Use
-  `on_disconnect` to clear only the plugin's own entries in the shared context.
-  Return `UnexpectedEof` for a partial frame or override `BytesRead::is_incomplete`.
-- Core plugins can observe `HandlerOutput::Connected` and `HandlerOutput::Disconnected`.
-  Send commands through the label's `Echo` sender. The observer broadcast can overflow.
-
-`NetworkPlugin::connect` manages the lifetime of one label. It joins both tasks before
-a retry. The packet channel supplied to `connect` belongs to the first attempt.
-Use the sender passed to `on_connect` for each new session. A sender retained
-from an earlier attempt no longer accepts packets.
-
-For a manual choice, `Echo::Choose` supplies the selected indices. The callback
-runs before subsequent handlers for that packet. Its `Request::SetContext`
-updates are applied before another connection is started.
-
-The WotLK plugin reauthenticates through `login` after a lost world connection.
-The optional `[reconnect]` section of [connection.toml](src/plugins/wow/wotlk/connection.toml)
-sets the limits for invalid proofs and accounts already online (three retries each),
-the database busy delay (60 s) and the initialization timeout (30 s).
-Time in the realm queue does not count toward the initialization timeout.
-Explicit credential and account restrictions stop retries. Replay disables automatic recovery.
-
 ## Doctor mode
 
 Tentacli provides a built-in diagnostic mode to inspect the current build and runtime environment:
@@ -150,19 +105,18 @@ It reports:
 - Configuration resolution context (env, OS config dir, working directory)
 - This is useful for debugging misconfigured builds, missing plugins, or unexpected config resolution.
 
-## Want to Contribute? 
+## Get involved
 
-Contributions are always welcome. Feel free to open a pull request with improvements, bug fixes, or new plugins.
+Found a packet Tentacli can’t decode? [Open an issue](https://github.com/tench-rt/tentacli/issues/new/choose) with the protocol, client version, and opcode. Pull requests for new decoders and plugins are welcome.
 
-At the moment, a network plugin for **WoW WotLK** is implemented.
+Have an idea for a plugin? [Join us on Discord](https://discord.gg/tgEdFD8V22) and read the server rules before posting.
 
-If this project speaks to you, I’d be glad for any help in building new plugins for other gaming and application-level protocols — network, processor, and core plugins alike.
+## Support Tentacli
 
-## Join us in Discord
+Tentacli is free and open source. A ⭐ on GitHub helps others find it.
 
-Before joining, please read the rules: https://discord.gg/tgEdFD8V22 !
+If Tentacli saved you an evening of debugging, you can [buy me a coffee on Ko-fi](https://ko-fi.com/tenchrt). It helps me keep the packet decoders up to date. Thank you!
 
 ## License
 
-This project is licensed under the Apache License 2.0.
-See the LICENSE and NOTICE files for details.
+[Apache License 2.0](LICENSE) · [Notice](NOTICE)

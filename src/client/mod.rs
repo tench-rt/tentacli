@@ -66,6 +66,17 @@ cfg_if! {
 }
 
 cfg_if! {
+    if #[cfg(feature = "uo")] {
+        use crate::plugins::uo;
+
+        register_plugin!(uo::login::LoginPlugin, dyn NetworkPlugin);
+        register_plugin!(uo::game::GamePlugin, dyn NetworkPlugin);
+        register_plugin!(uo::login::Processors, dyn ProcessorPlugin);
+        register_plugin!(uo::game::Processors, dyn ProcessorPlugin);
+    }
+}
+
+cfg_if! {
     if #[cfg(feature = "replay")] {
         use crate::plugins::replay::Replay;
         register_plugin!(Replay, dyn CorePlugin);
@@ -256,6 +267,7 @@ impl Client {
         println!("[OK] Build features");
         println!("  - tui        : {}", cfg!(feature = "tui"));
         println!("  - dbg-ui     : {}", cfg!(feature = "dbg-ui"));
+        println!("  - uo         : {}", cfg!(feature = "uo"));
         println!("  - wow-wotlk  : {}", cfg!(feature = "wow-wotlk"));
         println!("  - replay     : {}", cfg!(feature = "replay"));
 

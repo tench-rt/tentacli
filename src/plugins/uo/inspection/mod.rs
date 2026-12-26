@@ -1,0 +1,212 @@
+//! Add context to the JSON view only. Raw fields and offsets remain wire data.
+mod catalog;
+mod cliloc;
+pub(super) mod labels;
+pub(super) mod masks;
+mod objects;
+mod properties;
+mod sounds;
+#[cfg(test)]
+mod tests;
+
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
+
+use serde_json::{Map, Value};
+
+use crate::client::{MetadataValue, Packet};
+use crate::plugins::uo::config::Config;
+use crate::plugins::uo::opcodes::Opcode;
+
+pub(super) use catalog::Catalog;
+use objects::Objects;
+
+#[derive(Default)]
+pub(super) struct Inspector {
+    objects: Objects,
+    catalog: Arc<Catalog>,
+}
+
+impl Inspector {
+    pub fn new(catalog: Arc<Catalog>) -> Self {
+        Self {
+            objects: Objects::default(),
+            catalog,
+        }
+    }
+
+    pub fn next_query(&mut self, config: &Config) -> anyhow::Result<Option<Packet>> {
+        self.objects.next_query(config)
+    }
+
+    // The character selection callback can run after the list handler returns.
+    pub fn selected_name(&self) -> Arc<OnceLock<String>> {
+        self.objects.selected_name.clone()
+    }
+
+    pub fn annotate(&mut self, packet: &mut Packet, config: &Config) -> anyhow::Result<()> {
+        let opcode = u8::try_from(&packet.metadata.opcode)?;
+        // Opaque payloads and protocol messages without world data can be large.
+        if packet.metadata.offsets_info.is_empty()
+            || matches!(
+                opcode,
+                Opcode::CUSTOM_HOUSE
+                    | Opcode::COMPRESSED_GUMP
+                    | Opcode::DISPLAY_GUMP
+                    | Opcode::CHARACTER_TRANSFER
+                    | Opcode::CONFIGURATION_FILE
+            )
+        {
+            return Ok(());
+        }
+        let mut fields: Map<String, Value> = serde_json::from_str(&packet.content.json)?;
+        let mut row = View {
+            fields: &mut fields,
+            offsets: &mut packet.metadata.offsets_info,
+            prefix: String::new(),
+            catalog: &self.catalog,
+        };
+        row.colors();
+        labels::packet(&mut row, opcode);
+        self.objects.observe(&mut row, opcode, config.game.version);
+        self.objects.schedule(&row, opcode);
+        packet.content.json = serde_json::to_string(&fields)?;
+        Ok(())
+    }
+}
+
+struct View<'a> {
+    fields: &'a mut Map<String, Value>,
+    offsets: &'a mut HashMap<String, MetadataValue>,
+    prefix: String,
+    catalog: &'a Catalog,
+}
+
+impl View<'_> {
+    fn number(&self, key: &str) -> Option<u32> {
+        self.fields.get(key)?.as_u64()?.try_into().ok()
+    }
+
+    fn id(&self, key: &str) -> Option<u16> {
+        self.number(key)?.try_into().ok()
+    }
+
+    fn text(&self, key: &str) -> Option<&str> {
+        self.fields.get(key)?.as_str()
+    }
+
+    // Session context has no bytes in this packet. Preserve any wire field
+    // (and its existing highlight) with the same name.
+    fn info(&mut self, after: &str, key: &str, value: impl Into<Value>) -> bool {
+        if self.fields.contains_key(key) {
+            return false;
+        }
+        let Some(index) = self.fields.keys().position(|k| k == after) else {
+            return false;
+        };
+        self.fields
+            .shift_insert(index + 1, key.to_owned(), value.into());
+        true
+    }
+
+    // Labels decoded directly from this packet share their source's byte span.
+    fn add(&mut self, source: &str, key: &str, value: impl Into<Value>) {
+        if self.info(source, key, value)
+            && let Some(span) = self
+                .offsets
+                .get(&format!("{}{source}", self.prefix))
+                .cloned()
+        {
+            let path = format!("{}{key}", self.prefix);
+            if let Some(items) = self.fields[key].as_array() {
+                for i in 0..items.len() {
+                    self.offsets.insert(format!("{path}/{i}"), span.clone());
+                }
+            }
+            self.offsets.insert(path, span);
+        }
+    }
+
+    fn colors(&mut self) {
+        for key in [
+            "hue",
+            "skin_hue",
+            "hair_hue",
+            "beard_hue",
+            "shirt_hue",
+            "pants_hue",
+        ] {
+            if let Some(value) = self.id(key) {
+                self.add(key, &format!("{key}_name"), self.catalog.hue(value));
+            }
+        }
+        for key in [
+            "mobile",
+            "equipment",
+            "item",
+            "items",
+            "entries",
+            "appearance",
+        ] {
+            if self.fields.contains_key(key) {
+                self.each(key, |row| row.colors());
+            }
+        }
+    }
+
+    fn label(&mut self, key: &str, names: &[&str]) {
+        if let Some(index) = self.number(key)
+            && let Some(&name) = names.get(index as usize)
+        {
+            self.add(key, &format!("{key}_name"), name);
+        }
+    }
+
+    fn mask(&mut self, key: &str, bits: &[(u64, &str)]) {
+        if let Some(value) = self.number(key)
+            && let Some(span) = self.offsets.get(&format!("{}{key}", self.prefix))
+        {
+            self.fields[key] = masks::format(value.into(), span.size, bits).into();
+        }
+    }
+
+    fn boolean(&mut self, key: &str) {
+        if let Some(value @ (0 | 1 | 255)) = self.number(key) {
+            self.fields[key] = (value != 0).into();
+        }
+    }
+
+    fn translate(&mut self, key: &str, label: &str, args: &str) {
+        if let Some(id) = self.number(key)
+            && let Some(text) = self
+                .catalog
+                .cliloc
+                .format(id, self.text(args).unwrap_or_default())
+        {
+            self.add(key, label, text);
+        }
+    }
+
+    fn each(&mut self, key: &str, mut visit: impl FnMut(&mut View)) {
+        let Some(value) = self.fields.get_mut(key) else {
+            return;
+        };
+        let mut child = |value: &mut Value, prefix| {
+            if let Some(fields) = value.as_object_mut() {
+                visit(&mut View {
+                    fields,
+                    offsets: self.offsets,
+                    prefix,
+                    catalog: self.catalog,
+                });
+            }
+        };
+        if let Some(items) = value.as_array_mut() {
+            for (i, item) in items.iter_mut().enumerate() {
+                child(item, format!("{}{key}/{i}/", self.prefix));
+            }
+        } else {
+            child(value, format!("{}{key}/", self.prefix));
+        }
+    }
+}
