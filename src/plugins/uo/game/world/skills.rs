@@ -9,6 +9,10 @@ pub(super) struct Skills {
     update_type: u8,
     #[br(parse_with = read_skills, args(update_type))]
     skills: Vec<Skill>,
+    // Only full lists consume a zero skill ID in read_skills.
+    #[br(calc = (!is_delta(update_type)).then_some(0))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    terminator: Option<u16>,
 }
 
 #[derive(Serialize, FieldsMetadata)]
@@ -20,11 +24,15 @@ struct Skill {
     cap: Option<u16>,
 }
 
-#[binrw::parser(reader, endian)]
-fn read_skills(update_type: u8) -> binrw::BinResult<Vec<Skill>> {
+fn is_delta(update_type: u8) -> bool {
     // Lists use one-based IDs with a zero terminator. Delta packets contain
     // one zero-based ID, so a zero ID there is a real skill.
-    let delta = matches!(update_type, 0xDF | 0xFF);
+    matches!(update_type, 0xDF | 0xFF)
+}
+
+#[binrw::parser(reader, endian)]
+fn read_skills(update_type: u8) -> binrw::BinResult<Vec<Skill>> {
+    let delta = is_delta(update_type);
     let capped = matches!(update_type, 0x02 | 0xDF);
     let mut skills = Vec::new();
     loop {

@@ -6,10 +6,10 @@ use super::{Fields, Opcode, Text};
 use crate::plugins::uo::inspection::masks;
 
 pub(super) fn menu(f: &mut Fields) -> Result<()> {
-    layout!(f, serial:u32, menu:u16, question:text8);
+    layout!(f, serial: u32, menu: u16, question: text8);
     let count = f.u8("count")?;
     f.list("entries", count.into(), |f| {
-        layout!(f, graphic:u16, hue:u16, text:text8);
+        layout!(f, graphic: u16, hue: u16, text: text8);
         Ok(())
     })
 }
@@ -17,9 +17,23 @@ pub(super) fn menu(f: &mut Fields) -> Result<()> {
 pub(super) fn book(f: &mut Fields, opcode: u8) -> Result<()> {
     f.u32("serial")?;
     if opcode == Opcode::OPEN_BOOK {
-        layout!(f, writable:boolean, reserved:u8, pages:u16, title:fixed(60), author:fixed(30));
+        layout!(
+            f,
+            writable: boolean,
+            reserved: u8,
+            pages: u16,
+            title: fixed(60),
+            author: fixed(30)
+        );
     } else {
-        layout!(f, legacy_writable:boolean, writable:boolean, pages:u16, title:text16, author:text16);
+        layout!(
+            f,
+            legacy_writable: boolean,
+            writable: boolean,
+            pages: u16,
+            title: text16,
+            author: text16
+        );
     }
     Ok(())
 }
@@ -61,7 +75,7 @@ pub(super) fn gump_reply(f: &mut Fields) -> Result<()> {
     })?;
     let entries = f.count("entry_count", 4, "entries")?;
     f.list("entries", entries, |f| {
-        layout!(f, id:u16, text:unicode16);
+        layout!(f, id: u16, text: unicode16);
         Ok(())
     })
 }
@@ -94,7 +108,7 @@ fn gump_block(f: &mut Fields, name: &str) -> Result<Vec<u8>> {
 }
 
 pub(super) fn gump(f: &mut Fields, opcode: u8) -> Result<()> {
-    layout!(f, serial:u32, gump:u32, x:i32, y:i32);
+    layout!(f, serial: u32, gump: u32, x: i32, y: i32);
     if opcode == Opcode::DISPLAY_GUMP {
         f.text16("layout")?;
         let count = f.u16("line_count")?;
@@ -125,13 +139,13 @@ pub(super) fn gump(f: &mut Fields, opcode: u8) -> Result<()> {
 
 pub(super) fn house(f: &mut Fields) -> Result<()> {
     let compression = f.u8("compression")?;
-    layout!(f, response:boolean, serial:u32, revision:u32);
+    layout!(f, response: boolean, serial: u32, revision: u32);
     let tiles = f.u16("tile_count")?;
     let length = usize::from(f.u16("buffer_length")?);
     ensure!(length == f.rest().len(), "Invalid house buffer length");
     if compression == 0 {
         return f.list("tiles", tiles.into(), |f| {
-            layout!(f, graphic:u16, x:i8, y:i8, z:i8);
+            layout!(f, graphic: u16, x: i8, y: i8, z: i8);
             Ok(())
         });
     }
@@ -171,12 +185,21 @@ pub(super) fn house(f: &mut Fields) -> Result<()> {
 }
 
 fn mahjong_tile(f: &mut Fields) -> Result<()> {
-    layout!(f, number:u8, value:u8, y:i16, x:i16, level:u8, direction:u8, flags:mask(1, &[(0x10, "FLIPPED")]));
+    layout!(
+        f,
+        number: u8,
+        value: u8,
+        y: i16,
+        x: i16,
+        level: u8,
+        direction: u8,
+        flags: mask(1, &[(0x10, "FLIPPED")])
+    );
     Ok(())
 }
 
 pub(super) fn mahjong(f: &mut Fields) -> Result<()> {
-    layout!(f, serial:u32, reserved:u8);
+    layout!(f, serial: u32, reserved: u8);
     let command = f.u8("command")?;
     f.label(
         "command",
@@ -204,11 +227,20 @@ pub(super) fn mahjong(f: &mut Fields) -> Result<()> {
     );
     match command {
         0x02 => {
-            layout!(f, flags:u8);
+            layout!(f, flags: u8);
             let seats = f.count("seat_count", 1, "seats")?;
             f.list("seats", seats, |f| {
-                layout!(f, serial:u32, dealer:u8, seat:u8, score:i32,
-                    reserved:reserved(3), public:boolean, name:fixed(30), absent:boolean);
+                layout!(
+                    f,
+                    serial: u32,
+                    dealer: u8,
+                    seat: u8,
+                    score: i32,
+                    reserved: reserved(3),
+                    public: boolean,
+                    name: fixed(30),
+                    absent: boolean
+                );
                 Ok(())
             })?;
         }
@@ -218,18 +250,41 @@ pub(super) fn mahjong(f: &mut Fields) -> Result<()> {
             f.list("tiles", count, mahjong_tile)?;
         }
         0x05 => {
-            layout!(f, reserved2:reserved(3), options:mask(1, masks::MAHJONG_OPTIONS), die1:u8, die2:u8, wind:u8, dealer_y:i16, dealer_x:i16,
-            direction:u8, wall_y:i16, wall_x:i16)
+            layout!(
+                f,
+                reserved2: reserved(3),
+                options: mask(1, masks::MAHJONG_OPTIONS),
+                die1: u8,
+                die2: u8,
+                wind: u8,
+                dealer_y: i16,
+                dealer_x: i16,
+                direction: u8,
+                wall_y: i16,
+                wall_x: i16
+            )
         }
         0x06 | 0x0B..=0x0D | 0x19 | 0x1A => {}
-        0x0A => layout!(f, seat:u8, points:i32),
-        0x0F | 0x10 => layout!(f, seat:u8),
-        0x11 => layout!(f, reserved2:reserved(3), options:mask(1, masks::MAHJONG_OPTIONS)),
-        0x15 => layout!(f, y:i16, x:i16),
-        0x16 => layout!(f, reserved2:reserved(3), public:boolean),
-        0x17 => layout!(f, tile:u8, old_direction:u8, direction:u8, unknown:u8, flip:boolean,
-            old_y:i16, old_x:i16, old_level:u8, y:i16, x:i16, level:u8),
-        0x18 => layout!(f, direction:u8, wind:u8, y:i16, x:i16),
+        0x0A => layout!(f, seat: u8, points: i32),
+        0x0F | 0x10 => layout!(f, seat: u8),
+        0x11 => layout!(f, reserved2: reserved(3), options: mask(1, masks::MAHJONG_OPTIONS)),
+        0x15 => layout!(f, y: i16, x: i16),
+        0x16 => layout!(f, reserved2: reserved(3), public: boolean),
+        0x17 => layout!(
+            f,
+            tile: u8,
+            old_direction: u8,
+            direction: u8,
+            unknown: u8,
+            flip: boolean,
+            old_y: i16,
+            old_x: i16,
+            old_level: u8,
+            y: i16,
+            x: i16,
+            level: u8
+        ),
+        0x18 => layout!(f, direction: u8, wind: u8, y: i16, x: i16),
         _ => f.tail("data")?,
     }
     Ok(())

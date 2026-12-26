@@ -86,6 +86,19 @@ fn apply(ctx: &mut CtxMap, mut outputs: Vec<HandlerOutput>) {
 }
 
 #[tokio::test]
+async fn login_packets_can_be_annotated_before_world_setup() {
+    let mut ctx = CtxMap::default();
+    ctx.insert(Arc::new(config()));
+    let context = Arc::new(RwLock::new(ctx));
+
+    let (mobile, output) = handle(&context, &MOVING).await;
+
+    assert_eq!(mobile["body_name"], "Dog");
+    assert!(output.is_empty());
+    assert!(context.read().await.get::<Inspector>().is_none());
+}
+
+#[tokio::test]
 async fn world_objects_and_lookups_change_only_on_set_context() {
     let cfg = Arc::new(config());
     let context = world_context(&cfg);
@@ -361,6 +374,29 @@ fn nested_mobile_equipment_combat_and_map_change() {
     let (_, removed) = incoming(&mut session, &cfg, &REMOVE);
     assert!(removed.get("name").is_none());
     assert!(removed.get("last_position").is_none());
+}
+
+#[test]
+fn property_requests_use_single_or_batched_serials() {
+    let mut cfg = config();
+    let mut session = Inspector::default();
+
+    for serial in 1..=18 {
+        incoming(&mut session, &cfg, &[0xDC, 0, 0, 0, serial, 0x40, 0, 0, 3]);
+    }
+
+    cfg.game.version = [5, 0, 8, 0];
+    let legacy = session.next_query(&cfg).unwrap().unwrap();
+    assert_eq!(legacy.content.body, [0, 0x10, 0, 0, 0, 1]);
+
+    cfg.game.version = [5, 0, 9, 0];
+    let batch = session.next_query(&cfg).unwrap().unwrap();
+    let serials: Vec<_> = (2u32..=17).flat_map(u32::to_be_bytes).collect();
+    assert_eq!(batch.content.body, serials);
+
+    let last = session.next_query(&cfg).unwrap().unwrap();
+    assert_eq!(last.content.body, 18u32.to_be_bytes());
+    assert!(session.next_query(&cfg).unwrap().is_none());
 }
 
 #[test]

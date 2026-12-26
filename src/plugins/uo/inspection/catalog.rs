@@ -6,7 +6,7 @@ use std::path::Path;
 use super::cliloc::Cliloc;
 
 #[derive(Default)]
-pub(in crate::plugins::uo) struct Catalog {
+pub struct Catalog {
     tiles: HashMap<u16, String>,
     hues: HashMap<u16, String>,
     pub(super) sounds: HashMap<u16, String>,

@@ -624,7 +624,7 @@ async fn uo_creation_is_opt_in_and_requires_an_empty_character_list() {
             if create && !occupied {
                 let mut packet = [0; 106];
                 world.read_exact(&mut packet).await.unwrap();
-                assert_eq!(packet[0], 0xF8);
+                assert_eq!(packet[..10], fixtures::hex("F8 EDEDEDED FFFFFFFF 00"));
                 assert_eq!(&packet[10..16], b"Scout\0");
                 assert_eq!(packet[54], 1);
                 assert_eq!(&packet[70..74], &[2, 45, 35, 10]);

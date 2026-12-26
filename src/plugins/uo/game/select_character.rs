@@ -104,8 +104,8 @@ pub(super) fn read_list(
     packet: &mut Packet,
     version: [u8; 4],
 ) -> anyhow::Result<(Vec<Slot>, Option<u8>)> {
-    // Older servers can put a character password in the second half of a
-    // slot. The core also publishes malformed packets, so clear it first.
+    // Each 0xA9 slot has a 30-byte name and a 30-byte legacy password.
+    // Clear the latter before decoding since even malformed packets reach the log.
     if let Some((&mut count, slots)) = packet.content.body.split_first_mut() {
         for slot in slots.chunks_mut(60).take(count.into()) {
             if let Some(password) = slot.get_mut(30..) {
@@ -113,6 +113,7 @@ pub(super) fn read_list(
             }
         }
     }
+
     if version >= [7, 0, 13, 0] {
         let list = Incoming::unpack(packet)?;
         Ok((list.slots, list.cities.first().map(|city| city.index)))
@@ -133,24 +134,28 @@ impl PacketHandler for Handler {
         packet: &mut Packet,
         context: Arc<RwLock<CtxMap>>,
     ) -> anyhow::Result<Vec<HandlerOutput>> {
-        let ctx = context.read().await;
-        let config = Config::shared(&ctx)?.clone();
         let stop = |reason: &str| {
             vec![
                 message(MsgType::Error, reason.into()),
                 HandlerOutput::Requests(vec![Request::Drop(super::PLUGIN_LABEL)]),
             ]
         };
-        let Ok((slots, city)) = read_list(packet, config.game.version) else {
-            return Ok(stop("Invalid character list. Check the UO client version"));
+
+        let (config, slots, city) = {
+            let ctx = context.read().await;
+            let config = Config::shared(&ctx)?.clone();
+
+            let Ok((slots, city)) = read_list(packet, config.game.version) else {
+                return Ok(stop("Invalid character list. Check the UO client version"));
+            };
+
+            Inspector::annotate_incoming(&ctx, packet, &config)?;
+            (config, slots, city)
         };
-        Inspector::get(&ctx)?.annotate(packet, &config)?;
-        drop(ctx);
+
         if !self.select {
             return Ok(vec![]);
         }
-        let flags = client_flags(config.game.version);
-        let ip = config.game.my_ip;
 
         if config.common.create_character_if_empty
             && !slots.is_empty()
@@ -170,6 +175,9 @@ impl PacketHandler for Handler {
             .map(|(index, slot)| (slot.name.text().into_owned(), (index as u32, slot.name)))
             .collect();
 
+        let flags = client_flags(config.game.version);
+        let ip = config.game.my_ip;
+
         select(
             super::PLUGIN_LABEL,
             "character",
@@ -178,7 +186,7 @@ impl PacketHandler for Handler {
             move |(slot, name)| {
                 let selected_name = name.text().into_owned();
                 let packet = Outgoing {
-                    marker: 0xEDED_EDED,
+                    marker: super::CHARACTER_MARKER,
                     name,
                     reserved: 0,
                     client_flags: flags,
@@ -187,14 +195,15 @@ impl PacketHandler for Handler {
                     client_ip: ip.into(),
                 }
                 .pack()?;
+
+                let select = Request::SetContext(Some(Box::new(move |ctx| {
+                    if let Some(inspector) = ctx.get_mut::<Inspector>() {
+                        inspector.select_character(selected_name);
+                    }
+                })));
+
                 Ok(vec![
-                    HandlerOutput::Requests(vec![Request::SetContext(Some(Box::new(
-                        move |ctx| {
-                            if let Some(inspector) = ctx.get_mut::<Inspector>() {
-                                inspector.select_character(selected_name);
-                            }
-                        },
-                    )))]),
+                    HandlerOutput::Requests(vec![select]),
                     packets(vec![packet]),
                 ])
             },

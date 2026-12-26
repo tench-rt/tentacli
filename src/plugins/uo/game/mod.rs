@@ -39,6 +39,10 @@ pub(super) fn inspect(packet: &mut Packet, config: &Config) -> anyhow::Result<bo
 
 pub const PLUGIN_LABEL: &str = "uo-game";
 
+// ClassicUO starts character creation (0x00/0xF8) and selection (0x5D)
+// with four ED bytes. ServUO reads them without checking the value.
+const CHARACTER_MARKER: u32 = 0xEDED_EDED;
+
 struct InWorld;
 
 pub struct GamePlugin {
@@ -103,10 +107,9 @@ impl NetworkPlugin for GamePlugin {
                 tokio::task::spawn_blocking(move || Arc::new(Catalog::installed(version)))
             })
             .await?;
-        context
-            .write()
-            .await
-            .insert(Inspector::new(catalog.clone()));
+        let inspector = Inspector::new(catalog.clone());
+        context.write().await.insert(inspector);
+
         ping::start(
             interval,
             packet_tx,

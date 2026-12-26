@@ -2,13 +2,13 @@ use super::{Fields, Opcode, Text};
 use anyhow::{Result, ensure};
 
 pub(super) fn prompt(f: &mut Fields, opcode: u8) -> Result<()> {
-    layout!(f, serial:u32, prompt:u32);
+    layout!(f, serial: u32, prompt: u32);
     if !f.has("response") {
         return Ok(());
     }
     f.u32("response")?;
     if opcode == Opcode::UNICODE_PROMPT {
-        layout!(f, language:fixed(4), text:remainder_text(Text::Little));
+        layout!(f, language: fixed(4), text: remainder_text(Text::Little));
     } else {
         f.remainder_text("text", Text::Utf8)?;
     }
@@ -20,17 +20,34 @@ pub(super) fn profile(f: &mut Fields, outgoing: bool) -> Result<()> {
         let mode = f.u8("mode")?;
         f.u32("serial")?;
         if mode == 1 {
-            layout!(f, command:u16, text:unicode16);
+            layout!(f, command: u16, text: unicode16);
         }
     } else {
-        layout!(f, serial:u32, header:terminated(Text::Utf8), footer:terminated(Text::Big), body:terminated(Text::Big));
+        layout!(
+            f,
+            serial: u32,
+            header: terminated(Text::Utf8),
+            footer: terminated(Text::Big),
+            body: terminated(Text::Big)
+        );
     }
     Ok(())
 }
 
 pub(super) fn affix(f: &mut Fields) -> Result<()> {
-    layout!(f, serial:u32, graphic:u16, message_type:u8, hue:u16, font:u16,
-        localized_text_id:u32, flags:u8, name:fixed(30), affix:terminated(Text::Utf8), arguments:remainder_text(Text::Big));
+    layout!(
+        f,
+        serial: u32,
+        graphic: u16,
+        message_type: u8,
+        hue: u16,
+        font: u16,
+        localized_text_id: u32,
+        flags: u8,
+        name: fixed(30),
+        affix: terminated(Text::Utf8),
+        arguments: remainder_text(Text::Big)
+    );
     Ok(())
 }
 
@@ -39,17 +56,25 @@ pub(super) fn bulletin(f: &mut Fields, outgoing: bool) -> Result<()> {
     f.u32("board")?;
     match command {
         0 => f.remainder_text("name", Text::Utf8)?,
-        1 => layout!(f, serial:u32, parent:u32, poster:text8, subject:text8, date:text8),
+        1 => layout!(f, serial: u32, parent: u32, poster: text8, subject: text8, date: text8),
         2 => {
-            layout!(f, serial:u32, poster:text8, subject:text8, date:text8, body:u16, hue:u16);
+            layout!(
+                f,
+                serial: u32,
+                poster: text8,
+                subject: text8,
+                date: text8,
+                body: u16,
+                hue: u16
+            );
             let count = f.u8("equipment_count")?;
             f.list("equipment", count.into(), |f| {
-                layout!(f, graphic:u16, hue:u16);
+                layout!(f, graphic: u16, hue: u16);
                 Ok(())
             })?;
             bulletin_lines(f, false)?;
         }
-        3 | 4 | 6 => layout!(f, serial:u32),
+        3 | 4 | 6 => layout!(f, serial: u32),
         5 => {
             f.u32("parent")?;
             f.sized_text("subject", Text::Utf8, true, true)?;
@@ -102,7 +127,7 @@ pub(super) fn speech(f: &mut Fields) -> Result<()> {
     if let Some(name) = crate::plugins::uo::inspection::labels::speech(kind.into()) {
         f.label("message_type", name);
     }
-    layout!(f, hue:u16, font:font(Opcode::UNICODE_SPEECH), language:fixed(4));
+    layout!(f, hue: u16, font: font(Opcode::UNICODE_SPEECH), language: fixed(4));
     if kind & 0xC0 == 0 {
         return f.terminated("text", Text::Big);
     }
@@ -138,9 +163,9 @@ pub(super) fn speech(f: &mut Fields) -> Result<()> {
 }
 
 pub(super) fn transfer(f: &mut Fields) -> Result<()> {
-    layout!(f, marker:u32, transfer_id:u32, reserved:u32, flags:mask(4, &[]));
+    layout!(f, marker: u32, transfer_id: u32, reserved: u32, flags: mask(4, &[]));
     f.until_zero("items", 0, |f| {
-        layout!(f, serial:u32, length:u32, localized_text_id:u32, text:text8, delimiter:u16);
+        layout!(f, serial: u32, length: u32, localized_text_id: u32, text: text8, delimiter: u16);
         Ok(())
     })
 }

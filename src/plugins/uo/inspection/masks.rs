@@ -2,9 +2,9 @@
 //! Preserve the full value, including any shard-specific bits.
 use serde::Serializer;
 
-pub(in crate::plugins::uo) type Bits = &'static [(u64, &'static str)];
+pub type Bits = &'static [(u64, &'static str)];
 
-pub(in crate::plugins::uo) const CLIENT: Bits = &[
+pub const CLIENT: Bits = &[
     (1, "FELUCCA"),
     (2, "TRAMMEL"),
     (4, "ILSHENAR"),
@@ -64,7 +64,7 @@ pub(super) const CONTEXT_MENU: Bits = &[
     (0x20, "COLORED"),
 ];
 
-pub(in crate::plugins::uo) const TILE: Bits = &[
+pub const TILE: Bits = &[
     (0x00000001, "BACKGROUND"),
     (0x00000002, "WEAPON"),
     (0x00000004, "TRANSPARENT"),
@@ -96,7 +96,7 @@ pub(in crate::plugins::uo) const TILE: Bits = &[
     (0x80000000, "STAIR_RIGHT"),
 ];
 
-pub(in crate::plugins::uo) const ASSISTANT: Bits = &[
+pub const ASSISTANT: Bits = &[
     (1 << 0, "FILTER_WEATHER"),
     (1 << 1, "FILTER_LIGHT"),
     (1 << 2, "SMART_TARGET"),
@@ -120,10 +120,9 @@ pub(in crate::plugins::uo) const ASSISTANT: Bits = &[
     (1 << 20, "AUTO_REMOUNT"),
 ];
 
-pub(in crate::plugins::uo) const MAHJONG_OPTIONS: Bits =
-    &[(1, "SHOW_SCORES"), (2, "SPECTATOR_VISION")];
+pub const MAHJONG_OPTIONS: Bits = &[(1, "SHOW_SCORES"), (2, "SPECTATOR_VISION")];
 
-pub(in crate::plugins::uo) fn format(value: u64, bytes: usize, bits: &[(u64, &str)]) -> String {
+pub fn format(value: u64, bytes: usize, bits: &[(u64, &str)]) -> String {
     use std::fmt::Write;
     let width = bytes * 2;
     let mut result = format!("0x{value:0width$X}: ");
@@ -147,14 +146,11 @@ pub(in crate::plugins::uo) fn format(value: u64, bytes: usize, bits: &[(u64, &st
     result
 }
 
-pub(in crate::plugins::uo) fn client<S: Serializer>(
-    value: &u32,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
+pub fn client<S: Serializer>(value: &u32, serializer: S) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(&format((*value).into(), 4, CLIENT))
 }
 
-pub(in crate::plugins::uo) fn features<S: Serializer, T: Copy + Into<u32>>(
+pub fn features<S: Serializer, T: Copy + Into<u32>>(
     value: &T,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {

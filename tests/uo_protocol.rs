@@ -151,6 +151,49 @@ fn uo_layout_markers_keep_their_widths_and_accept_legacy_builder_input() {
 }
 
 #[test]
+fn uo_list_terminators_have_their_own_hex_ranges() {
+    let cfg = config();
+    let shelf = hex(concat!(
+        "0001 4000ADFA 0000 018CAAAD 000F9AFE 0000 00105C71 0016 ",
+        "3000 0900 3100 3200 3500 0900 3000 0900 3400 3000 3000 00000000"
+    ));
+    let packet = protocol::decode(&variable(0xD6, &shelf), Incoming, &cfg).unwrap();
+    let json: Value = serde_json::from_str(&packet.content.json).unwrap();
+    assert_eq!(json["properties"][1]["arguments"]["max_weight_stones"], 400);
+    let span = &packet.metadata.offsets_info["properties/1/arguments/max_weight_stones"];
+    assert_eq!((span.offset, span.size), (40, 6));
+    let end = &packet.metadata.offsets_info["terminator"];
+    assert_eq!((end.offset, end.size), (46, 4));
+    assert_eq!(packet.content.body, shelf);
+
+    for (opcode, body, width) in [
+        (0x3A, hex("02 0001 0003 0002 01 03E8 0000"), 2),
+        (0xD6, hex("0001 40000001 0000 00000002 00000000"), 4),
+        (0x78, hex("00000001 *12 40000001 1234 02 0123 00000000"), 4),
+        (0x89, hex("40000001 01 40000002 00"), 1),
+        (0xF0, hex("02 00 0000002A 00000001 00000000"), 4),
+    ] {
+        let packet = protocol::decode(&variable(opcode, &body), Incoming, &cfg).unwrap();
+        let json: Value = serde_json::from_str(&packet.content.json).unwrap();
+        assert_eq!(json["terminator"], 0, "0x{opcode:02X}");
+        assert!(json.get("trailing").is_none());
+        let span = &packet.metadata.offsets_info["terminator"];
+        assert_eq!((span.offset, span.size), (body.len() - width, width));
+    }
+
+    // A delta can update skill zero. Character transfers end at the frame boundary.
+    for frame in [
+        variable(0x3A, &hex("FF 0000 0003 0002 01")),
+        variable(0xDB, &hex("000000BB 00000001 *8")),
+    ] {
+        let packet = protocol::decode(&frame, Incoming, &cfg).unwrap();
+        let json: Value = serde_json::from_str(&packet.content.json).unwrap();
+        assert!(json.get("terminator").is_none());
+        assert!(!packet.metadata.offsets_info.contains_key("terminator"));
+    }
+}
+
+#[test]
 fn uo_grid_slots_are_distinct_from_container_coordinates() {
     let mut cfg = config();
     let item = "4001C2F6 1F01 00 0001 0032 006D";
@@ -629,6 +672,10 @@ fn uo_rejects_bad_lengths_counts_and_compressed_blocks() {
         (Incoming, hex("BF 0002")),
         (Incoming, hex("BF 0006 0008")),
         (Incoming, variable(0xBF, &hex("0018 FFFFFFFF"))),
+        (
+            Incoming,
+            variable(0xD6, &hex("0001 40000001 0000 00000002 000000")),
+        ),
         (
             Incoming,
             variable(0xD6, &hex("0001 40000001 0000 00000002 00112233 0004 01")),

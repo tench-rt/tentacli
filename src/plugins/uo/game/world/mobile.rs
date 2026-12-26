@@ -39,6 +39,9 @@ pub(super) struct MobileIncoming {
     mobile: Mobile,
     #[br(parse_with = binrw::helpers::until_exclusive(|item: &Equipment| item.serial == 0))]
     equipment: Vec<Equipment>,
+    // until_exclusive already consumed the zero serial. Keep its own HEX range.
+    #[br(calc = 0)]
+    terminator: u32,
 }
 
 #[derive(BinRead, Serialize, FieldsMetadata)]

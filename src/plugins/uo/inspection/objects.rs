@@ -8,7 +8,17 @@ use crate::plugins::uo::config::Config;
 use crate::plugins::uo::opcodes::Opcode;
 use crate::plugins::uo::protocol;
 
+// ServUO assigns serials 1..=0x3FFFFFFF to mobiles and 0x40000000..=0x7FFFFFFF to items.
 const FIRST_ITEM: u32 = 0x4000_0000;
+
+// Local cache and queue bounds. Shards can omit removals for container contents
+// and advertise properties faster than the client drains either lookup queue.
+const MAX_KNOWN_OBJECTS: usize = 16_384;
+const MAX_PENDING_PER_QUEUE: usize = 512;
+
+// For outgoing 0xD6, this plugin groups up to 16 serials (64 payload bytes).
+// ClassicUO groups 15. ServUO derives the count from the packet length.
+const PROPERTY_BATCH_SIZE: usize = 16;
 
 #[derive(Clone, Copy)]
 enum Model {
@@ -59,12 +69,12 @@ struct Identity {
 }
 
 #[derive(Default)]
-pub(super) struct Objects {
+pub struct Objects {
     known: HashMap<u32, Identity>,
     tick: u64,
     names: BTreeSet<u32>,
     properties: BTreeSet<u32>,
-    pub(super) selected_name: Option<Arc<str>>,
+    selected_name: Option<Arc<str>>,
     location: Location,
 }
 
@@ -81,6 +91,8 @@ impl Location {
     }
 }
 
+// A query may be sent between decoding and SetContext. Only edit the affected
+// serials so a pending update cannot put a sent request back in the queue.
 enum QueryChange {
     RequestName(u32),
     RequestProperties(u32),
@@ -89,7 +101,7 @@ enum QueryChange {
 }
 
 #[derive(Default)]
-pub(in crate::plugins::uo) struct ObjectChanges {
+pub struct ObjectChanges {
     entries: HashMap<u32, Identity>,
     location: Location,
     queries: Vec<QueryChange>,
@@ -122,6 +134,10 @@ fn name(text: &str) -> Option<&str> {
 }
 
 impl Objects {
+    pub fn select_character(&mut self, name: String) {
+        self.selected_name = Some(name.into());
+    }
+
     pub fn observe(&self, row: &mut View, opcode: u8, version: [u8; 4]) -> Option<ObjectChanges> {
         let mut observation = Observation {
             objects: self,
@@ -133,33 +149,39 @@ impl Objects {
         observation.annotate(row, opcode, version);
         observation.schedule(row, opcode);
         let changes = observation.changes;
-        (changes.location != self.location
-            || !changes.entries.is_empty()
-            || !changes.queries.is_empty())
-        .then_some(changes)
+
+        if changes.location == self.location
+            && changes.entries.is_empty()
+            && changes.queries.is_empty()
+        {
+            return None;
+        }
+
+        Some(changes)
     }
 
     pub fn apply(&mut self, changes: ObjectChanges) {
-        // Shards don't always send removal for contents of closed containers.
-        const LIMIT: usize = 16384;
         if self.location.map.is_some() && self.location.map != changes.location.map {
             self.known.clear();
             self.names.clear();
             self.properties.clear();
             self.tick = 0;
         }
+
         self.location = changes.location;
+
         for (id, mut entry) in changes.entries {
-            if self.known.len() >= LIMIT {
-                let oldest = self.tick.saturating_sub((LIMIT / 2) as u64);
+            if self.known.len() >= MAX_KNOWN_OBJECTS {
+                // Keep the most recent half to avoid pruning on every insertion.
+                let oldest = self.tick.saturating_sub((MAX_KNOWN_OBJECTS / 2) as u64);
                 self.known.retain(|_, entry| entry.seen > oldest);
             }
+
             self.tick += 1;
             entry.seen = self.tick;
             self.known.insert(id, entry);
         }
-        // The query task may have drained the queues since packet inspection.
-        // Apply only this packet's additions and cancellations.
+
         for change in changes.queries {
             match change {
                 QueryChange::RequestName(id) => self.names.insert(id),
@@ -172,36 +194,43 @@ impl Objects {
 
     pub fn next_query(&mut self, config: &Config) -> anyhow::Result<Option<Packet>> {
         let mut objects = Vec::new();
-        while objects.len() < 16
+
+        while objects.len() < PROPERTY_BATCH_SIZE
             && let Some(id) = self.properties.pop_first()
         {
             if !self.known.contains_key(&id) {
                 continue;
             }
+
+            // Legacy 0xBF subcommand 0x10 requests properties for a single serial.
             if config.game.version < [5, 0, 9, 0] {
                 return protocol::request(
                     Opcode::EXTENDED_COMMAND,
-                    json!({"command":16,"serial":id}),
+                    json!({ "command": 0x10, "serial": id }),
                     config,
                 )
                 .map(Some);
             }
-            objects.push(json!({"serial":id}));
+
+            objects.push(json!({ "serial": id }));
         }
+
         if !objects.is_empty() {
             return protocol::request(
                 Opcode::OBJECT_PROPERTIES,
-                json!({"objects":objects}),
+                json!({ "objects": objects }),
                 config,
             )
             .map(Some);
         }
+
         while let Some(id) = self.names.pop_first() {
             if self.known.get(&id).is_some_and(|o| o.name.is_none()) {
-                return protocol::request(Opcode::MOBILE_NAME, json!({"serial":id}), config)
+                return protocol::request(Opcode::MOBILE_NAME, json!({ "serial": id }), config)
                     .map(Some);
             }
         }
+
         Ok(None)
     }
 }
@@ -234,10 +263,9 @@ impl Observation<'_> {
     // Keep requests separate from passive decoding. Prefer a shard's advertised
     // tooltip over a name request when both arrive in the same update.
     fn schedule(&mut self, row: &View, opcode: u8) {
-        const LIMIT: usize = 512;
         if opcode == Opcode::PROPERTY_LIST_INFO {
             if let (Some(id), Some(hash)) = (serial(row, "serial"), row.number("hash"))
-                && self.objects.properties.len() < LIMIT
+                && self.objects.properties.len() < MAX_PENDING_PER_QUEUE
             {
                 let entry = self.active(id);
                 // ServUO sets bit 30 in 0xDC but omits it from the 0xD6 reply.
@@ -254,7 +282,7 @@ impl Observation<'_> {
                 | Opcode::MOBILE_INCOMING_NEW
                 | Opcode::MOBILE_MOVING
                 | Opcode::MOBILE_MOVING_NEW
-        ) && self.objects.names.len() < LIMIT
+        ) && self.objects.names.len() < MAX_PENDING_PER_QUEUE
         {
             let mobile = row
                 .fields
@@ -356,7 +384,10 @@ impl Observation<'_> {
     }
 
     fn reference(&self, row: &mut View, key: &str) {
-        let Some(id) = serial(row, key) else { return };
+        let Some(id) = serial(row, key) else {
+            return;
+        };
+
         let Some(entry) = self.get(id).filter(|e| !e.removed) else {
             return;
         };
