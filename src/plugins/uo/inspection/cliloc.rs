@@ -48,7 +48,7 @@ impl Cliloc {
     pub fn format(&self, id: u32, arguments: &str) -> Option<String> {
         let mut template = self.lookup(id)?;
         let mut result = String::new();
-        let args: Vec<_> = arguments.trim_start_matches('\t').split('\t').collect();
+        let args: Vec<_> = arguments.split('\t').collect();
         // Substitute only tokens from the template. User text is never a template.
         while let Some((before, tail)) = template.split_once('~') {
             let Some((token, after)) = tail.split_once('~') else {
@@ -133,6 +133,19 @@ fn decompress(input: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_arguments_keep_their_placeholder_positions() {
+        let template = "first=[~1~], second=[~2~], third=[~3~]";
+        let cliloc = Cliloc(HashMap::from([(1234, template.to_owned())]));
+        for (args, expected) in [
+            ("\tScout", "first=[], second=[Scout], third=[]"),
+            ("\t\tScout", "first=[], second=[], third=[Scout]"),
+            ("Scout\t\tSmith", "first=[Scout], second=[], third=[Smith]"),
+        ] {
+            assert_eq!(cliloc.format(1234, args).as_deref(), Some(expected));
+        }
+    }
 
     #[test]
     fn compressed_ranks_and_invalid_buckets() {
