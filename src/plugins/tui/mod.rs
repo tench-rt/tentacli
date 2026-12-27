@@ -11,8 +11,6 @@ mod layout;
 mod theme;
 mod traits;
 
-// use crate::client::{CtxMap, Echo, OrderedOutput, ServerLabel, Task};
-// use crate::client::plugin::CorePlugin;
 use crate::client::prelude::*;
 use crate::plugins::tui::components::app::App;
 
@@ -25,12 +23,13 @@ impl CorePlugin for TUIPlugin {
         broadcast_rx: Receiver<OrderedOutput>,
         echo_senders: Arc<HashMap<ServerLabel, Sender<Echo>>>,
         shutdown: CancellationToken,
-        _: Arc<RwLock<CtxMap>>,
+        context: Arc<RwLock<CtxMap>>,
     ) -> anyhow::Result<Vec<Task>> {
         Ok(vec![App::handle_run(
             broadcast_rx,
             echo_senders.clone(),
             shutdown.clone(),
+            context,
         )])
     }
 }

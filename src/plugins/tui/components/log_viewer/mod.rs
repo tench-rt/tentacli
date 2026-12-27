@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 pub mod events;
 
-use crate::client::{Echo, MsgType, PacketType};
+use crate::client::{Echo, MsgType, ObjectSource, PacketType, ServerLabel};
 use crate::events_runtime;
 use crate::plugins::tui::components::app::OutputItem;
 use crate::plugins::tui::components::app::events::OutputEvent;
@@ -20,7 +20,9 @@ use crate::plugins::tui::events::traits::{
     EventHandler, EventSystem, EventsRuntime, WithEventSystem,
 };
 use crate::plugins::tui::layout::{Values, split_vertical};
-use crate::plugins::tui::theme::{KEY_BTN_BG, KEY_BTN_FG, TITLE_BG, TITLE_FG};
+use crate::plugins::tui::theme::{
+    KEY_BTN_BG, KEY_BTN_FG, MATCH_BG, RECORD_BG, TITLE_BG, TITLE_FG, match_style,
+};
 use crate::plugins::tui::traits::{Focusable, UIComponent};
 
 const STATS_BLOCK_HEIGHT: u16 = 3;
@@ -28,6 +30,27 @@ const STATS_BLOCK_HEIGHT: u16 = 3;
 pub struct LogViewer {
     list: StyledList,
     event_system: EventSystem,
+    filter: Option<Filter>,
+}
+
+struct Filter {
+    label: ServerLabel,
+    id: u64,
+    decimal: String,
+    source: ObjectSource,
+}
+
+impl Filter {
+    fn matches(&self, label: &str, item: &OutputItem) -> bool {
+        let OutputItem::Packet(packet) = item else {
+            return false;
+        };
+        let raw = &packet.content.json;
+        // Most packets can be ruled out without parsing their JSON.
+        label == self.label
+            && raw.contains(&self.decimal)
+            && serde_json::from_str(raw).is_ok_and(|value| self.source.mentions(&value, self.id))
+    }
 }
 
 impl Default for LogViewer {
@@ -38,11 +61,38 @@ impl Default for LogViewer {
         Self {
             list,
             event_system: EventSystem::default(),
+            filter: None,
         }
     }
 }
 
 impl LogViewer {
+    pub fn filter_target(&self) -> Option<(ServerLabel, u64)> {
+        self.filter.as_ref().map(|filter| (filter.label, filter.id))
+    }
+
+    pub fn filter(
+        &mut self,
+        target: Option<(ServerLabel, u64, ObjectSource)>,
+        items: &[(ServerLabel, OutputItem)],
+    ) -> Option<usize> {
+        self.filter = target.map(|(label, id, source)| Filter {
+            label,
+            id,
+            source,
+            decimal: id.to_string(),
+        });
+        let indices = self.filter.as_ref().map(|filter| {
+            items
+                .iter()
+                .enumerate()
+                .filter_map(|(i, (label, item))| filter.matches(label, item).then_some(i))
+                .collect()
+        });
+        self.list.filter(indices);
+        self.list.selected().map(|indices| indices[0])
+    }
+
     fn format_count(&self, key: ItemType) -> String {
         let value = *self.list.counter.get(&key).unwrap_or(&0);
         match value {
@@ -94,12 +144,20 @@ impl UIComponent for LogViewer {
             ]),
         );
 
-        let title = Line::from(
-            Span::raw("LOG OUTPUT")
-                .fg(TITLE_FG)
-                .bg(TITLE_BG)
-                .add_modifier(Modifier::BOLD),
-        );
+        let title = if let Some(filter) = &self.filter {
+            let details = if top.width > 47 {
+                format!(" · {} · {} packets ", filter.label, self.list.total_items)
+            } else {
+                format!(" · {} ", self.list.total_items)
+            };
+            Line::from(vec![
+                Span::styled(format!(" FILTER  0x{:08X} ", filter.id), match_style()),
+                Span::raw(details).fg(MATCH_BG).bg(RECORD_BG).bold(),
+            ])
+            .left_aligned()
+        } else {
+            Line::from(Span::raw("LOG OUTPUT").fg(TITLE_FG).bg(TITLE_BG).bold()).right_aligned()
+        };
 
         let instructions = Line::from(vec![
             Span::styled(
@@ -123,20 +181,34 @@ impl UIComponent for LogViewer {
             ),
         ]);
 
+        let instructions = if self.filter.is_some() {
+            Line::from(vec![
+                Span::styled(" Esc ", match_style()),
+                Span::raw(" Clear filter ")
+                    .fg(MATCH_BG)
+                    .bg(RECORD_BG)
+                    .bold(),
+                Span::raw("  ↑↓ Browse ").bold(),
+            ])
+        } else {
+            instructions
+        };
         let block = Block::bordered()
-            .title(title.right_aligned())
+            .title(title)
             .title_bottom(instructions.centered())
             .border_set(border::ROUNDED);
 
         frame.render_widget(block, top);
 
-        self.list.render(
-            frame,
-            top.inner(Margin {
-                horizontal: 1,
-                vertical: 1,
-            }),
-        );
+        let area = top.inner(Margin {
+            horizontal: 1,
+            vertical: 1,
+        });
+        if self.filter.is_some() && self.list.total_items == 0 {
+            frame.render_widget(Paragraph::new("No matching packets yet").dark_gray(), area);
+        } else {
+            self.list.render(frame, area);
+        }
 
         let title = Line::from(
             Span::raw("STATS")
@@ -181,25 +253,26 @@ impl WithEventSystem for LogViewer {
 
 impl EventHandler<OutputEvent> for LogViewer {
     async fn callback(&mut self, event: OutputEvent) -> anyhow::Result<Vec<Echo>> {
+        let mut moved = false;
         for item in event.items {
-            match item {
-                OutputItem::Message(message) => {
-                    let item = Self::make_item(ItemType::Message(message.msg_type), message.text);
-                    self.list
-                        .add_item(ItemType::Message(message.msg_type), item)
-                        .await?;
-                }
-
-                OutputItem::Packet(packet) => {
-                    let item = Self::make_item(
-                        ItemType::Packet(packet.metadata.packet_type),
-                        packet.metadata.packet_name,
-                    );
-                    self.list
-                        .add_item(ItemType::Packet(packet.metadata.packet_type), item)
-                        .await?;
-                }
-            }
+            let matches = self
+                .filter
+                .as_ref()
+                .is_none_or(|filter| filter.matches(&event.label, &item));
+            let (kind, text) = match item {
+                OutputItem::Message(message) => (ItemType::Message(message.msg_type), message.text),
+                OutputItem::Packet(packet) => (
+                    ItemType::Packet(packet.metadata.packet_type),
+                    packet.metadata.packet_name,
+                ),
+            };
+            moved |= self
+                .list
+                .add_item(kind, Self::make_item(kind, text), matches);
+        }
+        // The selection channel is bounded and drained only after this callback.
+        if moved {
+            return self.callback(list::events::SelectionChanged).await;
         }
 
         Ok(vec![])

@@ -1,22 +1,16 @@
-use ratatui::prelude::{Color, Line, Span, Style};
+use ratatui::prelude::{Color, Line, Span, Style, Stylize};
 use serde_json::Value;
 use std::collections::HashMap;
 
-use crate::client::MetadataValue;
+use super::matches::Matches;
+use crate::client::{MetadataValue, ObjectSource};
 use crate::plugins::tui::components::json_navigator::cursor::ValueSpan;
 use crate::plugins::tui::theme::{
-    HEX_HIGHLIGHT_BG, HEX_HIGHLIGHT_FG, JSON_HIGHLIGHT_BG, JSON_HIGHLIGHT_FG,
+    HEADER_FG, HEX_HIGHLIGHT_BG, HEX_HIGHLIGHT_FG, JSON_HIGHLIGHT_BG, JSON_HIGHLIGHT_FG, RECORD_BG,
+    focus_style, match_style, object_style,
 };
 
-pub fn format_json(raw: &str) -> String {
-    let Ok(value) = serde_json::from_str::<Value>(raw) else {
-        return raw.to_string();
-    };
-
-    format_value(&value, 0)
-}
-
-fn format_value(value: &Value, indent: usize) -> String {
+pub fn format_value(value: &Value, indent: usize) -> String {
     let pad = "  ".repeat(indent);
 
     match value {
@@ -100,69 +94,63 @@ fn format_array(arr: &[Value], indent: usize) -> String {
     out
 }
 
-pub fn hex_with_highlight(data: &[u8], offset: Option<MetadataValue>) -> Vec<Line<'_>> {
-    const BYTES_PER_LINE: usize = 16;
-
-    let (hl_start, hl_end) = offset
-        .map(|h| (h.offset, h.offset + h.size))
-        .unwrap_or((usize::MAX, usize::MAX));
-
+pub fn hex_with_highlight<'a>(
+    data: &'a [u8],
+    columns: usize,
+    offset: Option<&MetadataValue>,
+    matches: &Matches,
+    in_match: bool,
+) -> Vec<Line<'a>> {
+    let selection = offset
+        .map(|v| v.offset..v.offset + v.size)
+        .unwrap_or_default();
+    let selected = if in_match {
+        focus_style()
+    } else {
+        Style::new()
+            .fg(HEX_HIGHLIGHT_FG)
+            .bg(HEX_HIGHLIGHT_BG)
+            .bold()
+    };
+    let normal = Style::new().fg(Color::LightCyan);
+    let mut ranges = matches.bytes.iter().peekable();
     let mut lines = Vec::new();
-
-    for (line_idx, chunk) in data.chunks(BYTES_PER_LINE).enumerate() {
-        let line_offset = line_idx * BYTES_PER_LINE;
-        let mut spans = Vec::new();
-
-        spans.push(Span::styled(
-            format!("{:04x}: ", line_offset),
-            Style::new()
-                .fg(Color::Gray)
-                .add_modifier(ratatui::prelude::Modifier::BOLD),
-        ));
-
+    for (line_idx, chunk) in data.chunks(columns).enumerate() {
+        let start = line_idx * columns;
+        let mut spans = vec![Span::styled(
+            format!("{start:04x}: "),
+            Style::new().fg(Color::Gray).bold(),
+        )];
         for (i, byte) in chunk.iter().enumerate() {
-            let byte_pos = line_offset + i;
-            let is_byte_highlighted = byte_pos >= hl_start && byte_pos < hl_end;
-
-            let highlight_style = Style::new()
-                .fg(HEX_HIGHLIGHT_FG)
-                .bg(HEX_HIGHLIGHT_BG)
-                .add_modifier(ratatui::prelude::Modifier::BOLD);
-
-            let normal_style = Style::new().fg(Color::LightCyan);
-
-            // Render byte (highlighted or normal)
-            spans.push(Span::styled(
-                format!("{:02x}", byte),
-                if is_byte_highlighted {
-                    highlight_style
-                } else {
-                    normal_style
-                },
-            ));
-
-            // Render space AFTER the byte:
-            // - keep space between bytes
-            // - highlight the space only if it sits "inside" the highlighted range
-            //   (i.e. current byte highlighted AND there is another highlighted byte after it)
-            // - never highlight trailing space at end of line / after last highlighted byte
-            if i + 1 < chunk.len() {
-                let next_byte_pos = byte_pos + 1;
-                let is_next_byte_highlighted = next_byte_pos >= hl_start && next_byte_pos < hl_end;
-
-                let space_style = if is_byte_highlighted && is_next_byte_highlighted {
-                    highlight_style
+            let pos = start + i;
+            while ranges.peek().is_some_and(|r| r.end <= pos) {
+                ranges.next();
+            }
+            let hit = ranges
+                .peek()
+                .copied()
+                .filter(|r| r.contains(&pos) && !(in_match && **r == selection));
+            let style = if hit.is_some() {
+                match_style()
+            } else if selection.contains(&pos) {
+                selected
+            } else {
+                normal
+            };
+            if i > 0 {
+                let space = if hit.is_some_and(|r| r.start < pos) {
+                    match_style()
+                } else if selection.contains(&pos) && selection.start < pos {
+                    selected
                 } else {
                     Style::default()
                 };
-
-                spans.push(Span::styled(" ", space_style));
+                spans.push(Span::styled(" ", space));
             }
+            spans.push(Span::styled(format!("{byte:02x}"), style));
         }
-
         lines.push(Line::from(spans));
     }
-
     lines
 }
 
@@ -198,67 +186,105 @@ pub fn aggregate_field_span(
     }
 }
 
-pub fn json_with_highlight(
-    json: &str,
+pub fn json_with_highlight<'a>(
+    json: &'a str,
     highlight: Option<ValueSpan>,
-) -> (Vec<Line<'_>>, Option<(usize, usize)>) {
+    source: Option<ObjectSource>,
+    matches: &Matches,
+    in_match: bool,
+) -> (Vec<Line<'a>>, Option<(usize, usize)>) {
     let mut lines = Vec::new();
-
-    let mut highlight_start: Option<usize> = None;
-    let mut highlight_end: Option<usize> = None;
-
-    let (hl_start, hl_end) = highlight
-        .map(|s| (s.offset, s.offset + s.size))
-        .unwrap_or((usize::MAX, usize::MAX));
-
-    let mut global_pos = 0;
-
-    for (line_idx, raw_line) in json.lines().enumerate() {
-        let line_len = raw_line.len();
-        let line_start = global_pos;
-        let line_end = global_pos + line_len;
-
-        let mut spans = Vec::new();
-
-        let intersects = !(hl_end <= line_start || hl_start >= line_end);
-
-        if !intersects {
-            spans.push(Span::raw(raw_line.to_string()));
-        } else {
-            highlight_start.get_or_insert(line_idx);
-            highlight_end = Some(line_idx);
-
-            let local_hl_start = hl_start.saturating_sub(line_start).min(line_len);
-            let local_hl_end = hl_end.saturating_sub(line_start).min(line_len);
-
-            if local_hl_start > 0 {
-                spans.push(Span::raw(&raw_line[..local_hl_start]));
-            }
-
-            spans.push(Span::styled(
-                &raw_line[local_hl_start..local_hl_end],
-                Style::new()
-                    .fg(JSON_HIGHLIGHT_FG)
-                    .bg(JSON_HIGHLIGHT_BG)
-                    .add_modifier(ratatui::prelude::Modifier::BOLD),
-            ));
-
-            if local_hl_end < line_len {
-                spans.push(Span::raw(&raw_line[local_hl_end..]));
+    let mut first = None;
+    let mut last = None;
+    let mut selection = highlight
+        .map(|v| v.offset..v.offset + v.size)
+        .unwrap_or_default();
+    let on_id = in_match
+        && matches
+            .fields
+            .iter()
+            .any(|field| field.start <= selection.start && selection.end <= field.end);
+    let selected = if in_match {
+        // Keep the ID key amber while the cursor is on its value. For
+        // other fields include the key so even a single zero is visible.
+        if !on_id {
+            let prefix = json[..selection.start]
+                .rsplit('\n')
+                .next()
+                .unwrap_or("")
+                .trim_start();
+            if prefix.starts_with('"') && prefix.ends_with(": ") {
+                selection.start -= prefix.len();
             }
         }
-
-        lines.push(Line::from(spans));
-
-        global_pos += line_len + 1;
-    }
-
-    let highlight_range = match (highlight_start, highlight_end) {
-        (Some(start), Some(end)) => Some((start, end)),
-        _ => None,
+        focus_style()
+    } else {
+        Style::new()
+            .fg(JSON_HIGHLIGHT_FG)
+            .bg(JSON_HIGHLIGHT_BG)
+            .bold()
     };
+    let mut fields = matches.fields.iter().peekable();
+    let mut records = matches.records.iter().peekable();
+    let mut start = 0;
+    for (index, line) in json.lines().enumerate() {
+        let end = start + line.len();
+        if selection.start < end && selection.end > start {
+            first.get_or_insert(index);
+            last = Some(index);
+        }
+        while records.peek().is_some_and(|r| r.end <= start) {
+            records.next();
+        }
+        let record = records.peek().filter(|r| r.start < end);
+        let style = if record.is_some() {
+            Style::new().fg(HEADER_FG).bg(RECORD_BG)
+        } else {
+            line.trim()
+                .trim_end_matches(',')
+                .trim_matches('"')
+                .split_once("\": \"")
+                .and_then(|(key, value)| (source?.type_label)(key, value))
+                .map_or_else(Style::default, |kind| object_style(kind, false))
+        };
 
-    (lines, highlight_range)
+        // Split only at field and cursor edges. A parent selection must leave
+        // the matching ID visible, including in compact numeric arrays.
+        let mut spans = Vec::new();
+        let mut pos = start;
+        while pos < end {
+            while fields.peek().is_some_and(|r| r.end <= pos) {
+                fields.next();
+            }
+            let mut next = end;
+            let mut current = style;
+            if selection.contains(&pos) {
+                next = next.min(selection.end);
+                if in_match
+                    || !record.is_some_and(|r| selection.start <= r.start && selection.end >= r.end)
+                {
+                    current = selected;
+                }
+            } else if selection.start > pos {
+                next = next.min(selection.start);
+            }
+            if let Some(field) = fields.peek() {
+                if field.contains(&pos) {
+                    next = next.min(field.end);
+                    if !on_id || !selection.contains(&pos) {
+                        current = match_style();
+                    }
+                } else {
+                    next = next.min(field.start);
+                }
+            }
+            spans.push(Span::styled(&json[pos..next], current));
+            pos = next;
+        }
+        lines.push(Line::from(spans));
+        start = end + 1;
+    }
+    (lines, first.zip(last))
 }
 
 pub fn ensure_visible(scroll: &mut u16, start: usize, end: usize, view_height: usize) {

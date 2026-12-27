@@ -1,4 +1,4 @@
-use ratatui::style::Color;
+use ratatui::style::{Color, Style, Stylize};
 
 pub const TITLE_FG: Color = Color::Rgb(255, 160, 40);
 pub const TITLE_BG: Color = Color::Rgb(50, 25, 0);
@@ -18,3 +18,47 @@ pub const HEX_HIGHLIGHT_FG: Color = Color::Rgb(0, 0, 0);
 pub const HEX_HIGHLIGHT_BG: Color = Color::Rgb(210, 210, 210);
 
 pub const APP_TITLE_FG: Color = Color::LightGreen;
+
+pub const PANEL_BG: Color = Color::Rgb(13, 20, 32);
+pub const ROW_BG: Color = Color::Rgb(19, 30, 45);
+pub const ALT_ROW_BG: Color = Color::Rgb(27, 41, 58);
+pub const HEADER_BG: Color = Color::Rgb(41, 59, 82);
+pub const HEADER_FG: Color = Color::Rgb(221, 234, 248);
+pub const MUTED: Color = Color::Rgb(164, 185, 210);
+pub const DIVIDER: Color = Color::Rgb(78, 101, 129);
+pub const SELECTED_BG: Color = Color::Rgb(36, 76, 126);
+pub const FOCUS_BG: Color = Color::Rgb(133, 201, 255);
+pub const PIN_FG: Color = Color::Rgb(87, 232, 214);
+pub const MATCH_BG: Color = Color::Rgb(255, 202, 83);
+pub const MATCH_FG: Color = Color::Rgb(35, 25, 4);
+pub const RECORD_BG: Color = Color::Rgb(68, 48, 14);
+
+pub fn match_style() -> Style {
+    Style::new().fg(MATCH_FG).bg(MATCH_BG).bold()
+}
+
+pub fn focus_style() -> Style {
+    Style::new().fg(PANEL_BG).bg(FOCUS_BG).bold()
+}
+
+// Use the same swatch for a type in the sidebar, the table and packet details.
+pub fn object_style(kind: &str, selected: bool) -> Style {
+    let (r, g, b) = match kind {
+        "Human" | "Player" => (128, 200, 255),
+        "Animal" | "Pet" => (159, 228, 123),
+        "Item" => (215, 173, 255),
+        "Mobile" | "NPC" => (255, 175, 125),
+        "Multi" | "GameObject" => (115, 218, 234),
+        "Damageable" | "DynamicObject" => (244, 154, 216),
+        "Monster" | "Corpse" => (255, 135, 148),
+        "Container" => (239, 209, 137),
+        _ => (194, 206, 226),
+    };
+    if selected {
+        return Style::new().fg(PANEL_BG).bg(Color::Rgb(r, g, b)).bold();
+    }
+    Style::new()
+        .fg(Color::Rgb(r, g, b))
+        .bg(Color::Rgb(r / 6, g / 6, b / 6))
+        .bold()
+}

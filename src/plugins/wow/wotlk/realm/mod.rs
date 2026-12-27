@@ -67,6 +67,10 @@ impl NetworkPlugin for RealmPlugin {
 #[derive(Default)]
 pub struct Processors;
 impl ProcessorPlugin for Processors {
+    fn object_source(&self) -> Option<ObjectSource> {
+        Some(object::source())
+    }
+
     #[allow(clippy::default_constructed_unit_structs)]
     fn get_processors(&self) -> Vec<Box<dyn Processor>> {
         vec![

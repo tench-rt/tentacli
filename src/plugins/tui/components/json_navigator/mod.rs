@@ -11,14 +11,16 @@ use std::sync::Arc;
 mod cursor;
 pub mod events;
 mod helpers;
+mod matches;
 
-use crate::client::Echo;
+use self::matches::Matches;
+use crate::client::{Echo, ObjectSource};
 use crate::events_runtime;
 use crate::plugins::tui::components::app::OutputItem;
+use crate::plugins::tui::components::filter_hint;
 use crate::plugins::tui::components::json_navigator::cursor::JsonCursor;
 use crate::plugins::tui::components::json_navigator::helpers::{
-    aggregate_field_span, clamp_scroll, ensure_visible, format_json, hex_with_highlight,
-    json_with_highlight,
+    aggregate_field_span, clamp_scroll, ensure_visible, hex_with_highlight, json_with_highlight,
 };
 use crate::plugins::tui::events::traits::{
     EventHandler, EventSystem, EventsRuntime, WithEventSystem,
@@ -29,6 +31,9 @@ use crate::plugins::tui::traits::{Focusable, UIComponent};
 
 #[derive(Default)]
 pub struct JsonNavigator {
+    pub source: Option<ObjectSource>,
+    pub filter_id: Option<u64>,
+    matches: Matches,
     cursor: JsonCursor,
     output_item: Option<OutputItem>,
     event_system: EventSystem,
@@ -38,10 +43,29 @@ pub struct JsonNavigator {
     ensure_visible: bool,
 }
 
+impl JsonNavigator {
+    pub fn selected_id(&self) -> Option<u64> {
+        if !self.nav_active {
+            return None;
+        }
+        self.source?
+            .selected_id(&self.cursor.origin, &self.cursor.current_path()?)
+    }
+
+    pub fn clear(&mut self) {
+        self.filter_id = None;
+        self.matches = Matches::default();
+        self.cursor.reset();
+        self.nav_active = false;
+        self.output_item = None;
+        self.source = None;
+    }
+}
+
 impl UIComponent for JsonNavigator {
     fn render(&mut self, frame: &mut Frame, rect: Rect) {
         let total = rect.width;
-        let hex_width = 58.min(total / 2).max(24);
+        let hex_width = (total / 2).clamp(24, 58).min(total);
 
         let [left, right] = split_horizontal(rect, Values::Lengths([total - hex_width, hex_width]));
 
@@ -108,8 +132,37 @@ impl UIComponent for JsonNavigator {
             None
         };
 
+        let mut controls = Line::from(vec![
+            Span::raw(" O ").fg(KEY_BTN_FG).bg(KEY_BTN_BG).bold(),
+            Span::raw(" Objects "),
+        ]);
+        if let Some(id) = self.selected_id() {
+            let active = Some(id) == self.filter_id;
+            let mut label = format!(" {} ", filter_hint(active));
+            let width = left.width.saturating_sub(2) as usize;
+            if controls.width() + 3 + label.len() > width {
+                controls.spans.clear();
+            }
+            controls
+                .spans
+                .push(Span::raw(" F ").fg(KEY_BTN_FG).bg(KEY_BTN_BG).bold());
+            let id = format!("0x{id:08X} ");
+            if !active && controls.width() + label.len() + id.len() <= width {
+                label.push_str(&id);
+            }
+            controls.spans.push(Span::raw(label));
+        }
+        if instructions.width() + controls.width() < left.width as usize {
+            controls.spans.extend(instructions.spans);
+        } else if controls.width() + 8 <= left.width as usize {
+            controls.spans.push(Span::raw(if self.nav_active {
+                "← Back"
+            } else {
+                "→ NAV"
+            }));
+        }
         let mut left_block = Block::bordered()
-            .title_bottom(instructions.centered())
+            .title_bottom(controls.centered())
             .border_set(border::ROUNDED);
 
         if let Some(hint) = path_line {
@@ -175,14 +228,16 @@ impl UIComponent for JsonNavigator {
                 frame.render_widget(Paragraph::new(Line::from("")), right_inner);
             }
             OutputItem::Packet(packet) => {
-                let json = format_json(&packet.content.json);
+                let json = &self.cursor.formatted;
                 let highlight = if self.nav_active {
                     self.cursor.current_span()
                 } else {
                     None
                 };
 
-                let (json_lines, hl_range) = json_with_highlight(&json, highlight);
+                let in_match = highlight.is_some_and(|span| self.matches.contains(span));
+                let (json_lines, hl_range) =
+                    json_with_highlight(json, highlight, self.source, &self.matches, in_match);
                 let total_lines = json_lines.len();
                 let view_height = left_inner.height as usize;
                 let max_scroll = total_lines.saturating_sub(view_height);
@@ -206,7 +261,10 @@ impl UIComponent for JsonNavigator {
                         );
                     }
                 } else {
-                    self.json_scroll = 0;
+                    self.json_scroll = self
+                        .matches
+                        .first_line
+                        .map_or(0, |line| line.saturating_sub(view_height / 2) as u16);
                 }
 
                 self.json_scroll = self.json_scroll.min(max_scroll as u16);
@@ -230,7 +288,17 @@ impl UIComponent for JsonNavigator {
                     None
                 };
 
-                let hex_lines = hex_with_highlight(&packet.content.body, hex_highlight.clone());
+                let columns = [16, 8, 4, 2, 1]
+                    .into_iter()
+                    .find(|n| 5 + n * 3 <= right_inner.width as usize)
+                    .unwrap_or(1);
+                let hex_lines = hex_with_highlight(
+                    &packet.content.body,
+                    columns,
+                    hex_highlight.as_ref(),
+                    &self.matches,
+                    in_match,
+                );
 
                 let total_hex_lines = hex_lines.len();
                 let hex_view_height = right_inner.height as usize;
@@ -238,7 +306,7 @@ impl UIComponent for JsonNavigator {
 
                 if self.nav_active && self.ensure_visible {
                     if let Some(span) = &hex_highlight {
-                        let line = span.offset / 16;
+                        let line = span.offset / columns;
                         ensure_visible(
                             &mut self.hex_scroll,
                             line,
@@ -247,7 +315,9 @@ impl UIComponent for JsonNavigator {
                         );
                     }
                 } else if !self.nav_active {
-                    self.hex_scroll = 0;
+                    self.hex_scroll = self.matches.bytes.first().map_or(0, |range| {
+                        (range.start / columns).saturating_sub(hex_view_height / 2) as u16
+                    });
                 }
 
                 self.hex_scroll = self.hex_scroll.min(max_hex_scroll as u16);
@@ -271,7 +341,9 @@ impl Focusable for JsonNavigator {
 
     fn on_focus(&mut self) {
         self.nav_active = true;
-        self.cursor.step_forward();
+        if self.cursor.current_path().is_none() {
+            self.cursor.step_forward();
+        }
     }
 }
 
@@ -337,8 +409,13 @@ impl EventHandler<events::SetItem> for JsonNavigator {
         self.cursor.reset();
         self.nav_active = false;
 
+        self.matches = Matches::default();
         if let OutputItem::Packet(packet) = &item {
-            let _ = self.cursor.set_json(&packet.content.json);
+            if self.cursor.set_json(&packet.content.json).is_err() {
+                self.cursor.formatted = packet.content.json.clone();
+            } else if let (Some(source), Some(id)) = (self.source, self.filter_id) {
+                self.matches = Matches::new(&self.cursor, packet, source, id);
+            }
         }
 
         self.output_item = Some(item);

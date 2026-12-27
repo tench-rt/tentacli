@@ -21,11 +21,21 @@ use crate::client::types::{
     CtxMap, Echo, HandlerOutput, Message, MsgType, OrderedOutput, Request, ServerLabel, Task,
 };
 use crate::client::{
-    DisconnectReason, PluginLoader, ReconnectPolicy, RecoveryAction, SharedContext,
+    DisconnectReason, ObjectSource, PluginLoader, ReconnectPolicy, RecoveryAction, SharedContext,
 };
 
 #[derive(Default)]
 pub(crate) struct EchoRoutes(pub HashMap<ServerLabel, Sender<Echo>>);
+
+// Read the committed state before another packet can change it. The broadcast
+// may be consumed later, after an object has left and re-entered the world.
+pub(crate) type ContextObserver = Box<dyn Fn(ServerLabel, &CtxMap) + Send + Sync>;
+
+fn notify_observer(label: ServerLabel, ctx: &CtxMap) {
+    if let Some(observe) = ctx.get::<ContextObserver>() {
+        observe(label, ctx);
+    }
+}
 
 type Broadcast = async_broadcast::Sender<OrderedOutput>;
 type ReadTask = JoinHandle<(Receiver<Echo>, Option<Instant>, Result<(), AttemptError>)>;
@@ -348,6 +358,7 @@ where
                 {
                     let mut context = context.write().await;
                     self.on_disconnect(&reason, &mut context);
+                    notify_observer(label, &context);
                 }
 
                 let mut outputs = Vec::new();
@@ -606,6 +617,7 @@ where
                     if let Some(update) = callback.take() {
                         let mut ctx = control.wait(context.write()).await?;
                         update(&mut ctx);
+                        notify_observer(self.label(), &ctx);
                     }
                 }
                 Request::PauseInitialization => {
@@ -835,6 +847,10 @@ pub trait ProcessorPlugin: Sync {
     fn get_processors(&self) -> Vec<Box<dyn Processor>>;
 
     fn label(&self) -> ServerLabel;
+
+    fn object_source(&self) -> Option<ObjectSource> {
+        None
+    }
 }
 
 #[async_trait]

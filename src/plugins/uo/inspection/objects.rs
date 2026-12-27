@@ -1,9 +1,9 @@
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use super::{Catalog, View, catalog::body_name, labels};
-use crate::client::Packet;
+use crate::client::{ObjectRow, Packet};
 use crate::plugins::uo::config::Config;
 use crate::plugins::uo::opcodes::Opcode;
 use crate::plugins::uo::protocol;
@@ -37,18 +37,27 @@ impl Model {
         }
     }
 
+    fn kind(self, catalog: &Catalog) -> &'static str {
+        match self {
+            Self::Mobile(body) => catalog.kind(body).unwrap_or("Mobile"),
+            Self::Item(_) => "Item",
+            Self::Multi(_) => "Multi",
+            Self::Damageable(_) => "Damageable",
+        }
+    }
+
+    fn fields(self) -> (&'static str, &'static str, u16) {
+        match self {
+            Self::Mobile(body) => ("body", "body_name", body),
+            Self::Item(id) | Self::Multi(id) | Self::Damageable(id) => {
+                ("graphic", "graphic_name", id)
+            }
+        }
+    }
+
     fn describe(self, row: &mut View, removing: bool) {
-        let (kind, id) = match self {
-            Self::Mobile(body) => (row.catalog.kind(body).unwrap_or("Mobile"), body),
-            Self::Item(graphic) => ("Item", graphic),
-            Self::Multi(graphic) => ("Multi", graphic),
-            Self::Damageable(graphic) => ("Damageable", graphic),
-        };
-        row.info("serial", "object_type", kind);
-        let (field, label) = match self {
-            Self::Mobile(_) => ("body", "body_name"),
-            _ => ("graphic", "graphic_name"),
-        };
+        row.info("serial", "object_type", self.kind(row.catalog));
+        let (field, label, id) = self.fields();
         if let Some(value) = self.label(row.catalog) {
             row.info("serial", label, value);
         } else if removing {
@@ -62,10 +71,105 @@ struct Identity {
     name: Option<Arc<str>>,
     model: Option<Model>,
     position: Option<(u16, u16, i16)>,
+    visible: bool,
+    fields: Arc<Map<String, Value>>,
     removed: bool,
     seen: u64,
     queried: bool,
     revision: Option<u32>,
+}
+
+impl Identity {
+    fn visible_model(&self) -> Option<Model> {
+        self.model.filter(|_| self.visible && !self.removed)
+    }
+
+    fn update(&mut self, row: &View, opcode: u8) {
+        // 0x11 nests mana and stamina in stats. 0x2D and the single-attribute
+        // updates change the same values directly.
+        if opcode == Opcode::MOBILE_STATUS
+            && let Some(stats) = row.fields.get("stats").and_then(Value::as_object)
+        {
+            for (key, value) in stats {
+                self.set(key, value);
+            }
+        }
+        // A speech hue or damage amount belongs to the event, not the object.
+        let fields: &[&str] = match opcode {
+            Opcode::UPDATE_HITS => return self.attribute(row, "hits", "max_hits"),
+            Opcode::UPDATE_STAMINA => return self.attribute(row, "stamina", "max_stamina"),
+            Opcode::UPDATE_MANA => return self.attribute(row, "mana", "max_mana"),
+            Opcode::MOBILE_STATUS | Opcode::MOBILE_ATTRIBUTES => &[
+                "hits",
+                "max_hits",
+                "mana",
+                "max_mana",
+                "stamina",
+                "max_stamina",
+                "combat",
+                "modifiers",
+                "race_name",
+                "stat_cap",
+                "max_weight",
+                "followers",
+                "max_followers",
+            ],
+            Opcode::OBJECT_PROPERTIES => {
+                if let Some(properties) = row.fields.get("properties").and_then(Value::as_array) {
+                    let lines: Vec<_> = properties
+                        .iter()
+                        .filter_map(|p| p.get("text").cloned())
+                        .collect();
+                    self.set("properties", &Value::Array(lines));
+                }
+                return;
+            }
+            _ if row.fields.contains_key("body") => &[
+                "direction",
+                "running",
+                "flags",
+                "notoriety_name",
+                "hue",
+                "hue_name",
+            ],
+            _ if row.fields.contains_key("graphic") && !row.fields.contains_key("message_type") => {
+                for key in ["owner", "container", "layer_name", "grid_index"] {
+                    if self.fields.contains_key(key) && !row.fields.contains_key(key) {
+                        Arc::make_mut(&mut self.fields).shift_remove(key);
+                    }
+                }
+                &[
+                    "flags",
+                    "hue",
+                    "hue_name",
+                    "amount",
+                    "layer_name",
+                    "container",
+                    "owner",
+                    "grid_index",
+                ]
+            }
+            _ => return,
+        };
+        for &key in fields {
+            if let Some(value) = row.fields.get(key).filter(|v| !v.is_null()) {
+                self.set(key, value);
+            }
+        }
+    }
+
+    fn attribute(&mut self, row: &View, current: &str, max: &str) {
+        if let (Some(value), Some(limit)) = (row.fields.get("current"), row.fields.get("maximum")) {
+            self.set(current, value);
+            self.set(max, limit);
+        }
+    }
+
+    fn set(&mut self, key: &str, value: &Value) {
+        if self.fields.get(key) != Some(value) {
+            Arc::make_mut(&mut self.fields).insert(key.to_owned(), value.clone());
+        }
+    }
 }
 
 #[derive(Default)]
@@ -134,6 +238,55 @@ fn name(text: &str) -> Option<&str> {
 }
 
 impl Objects {
+    pub fn list(&self, catalog: &Catalog) -> Vec<ObjectRow> {
+        self.known
+            .iter()
+            .filter_map(|(&id, entry)| {
+                let model = entry.visible_model()?;
+                Some(ObjectRow {
+                    id: id.into(),
+                    kind: model.kind(catalog),
+                    name: entry
+                        .name
+                        .as_deref()
+                        .or_else(|| model.label(catalog))
+                        .unwrap_or_default()
+                        .into(),
+                    position: entry
+                        .position
+                        .map(|(x, y, z)| [x.into(), y.into(), z.into()]),
+                })
+            })
+            .collect()
+    }
+
+    pub fn inspect(&self, id: u32, catalog: &Catalog) -> Option<Value> {
+        let entry = self.known.get(&id)?;
+        let model = entry.visible_model()?;
+        let mut state = json!({"serial": id, "object_type": model.kind(catalog)});
+        if let Some(name) = &entry.name {
+            state["name"] = name.as_ref().into();
+        }
+        if self.location.player == Some(id) {
+            state["is_self"] = true.into();
+        }
+        let (field, label, index) = model.fields();
+        state[field] = index.into();
+        if let Some(name) = model.label(catalog) {
+            state[label] = name.into();
+        }
+        if let Some((x, y, z)) = entry.position {
+            state["x"] = x.into();
+            state["y"] = y.into();
+            state["z"] = z.into();
+            if let Some(map) = self.location.map_name() {
+                state["map"] = map.into();
+            }
+        }
+        state.as_object_mut()?.extend(entry.fields.as_ref().clone());
+        Some(state)
+    }
+
     pub fn select_character(&mut self, name: String) {
         self.selected_name = Some(name.into());
     }
@@ -317,6 +470,7 @@ impl Observation<'_> {
         if let Some(id) = serial(row, "serial") {
             let entry = self.active(id);
             entry.model = Some(model);
+            entry.visible = true;
             // A container or equipment update has no world Z coordinate.
             entry.position = world_position(row);
         }
@@ -338,6 +492,9 @@ impl Observation<'_> {
             let map = self.changes.location.map_name();
             let entry = self.record(id);
             entry.removed = removing;
+            if entry.visible && !removing {
+                entry.update(row, opcode);
+            }
             if removing && let Some((x, y, z)) = entry.position {
                 let mut position = json!({ "x": x, "y": y, "z": z });
                 if let Some(map) = map {

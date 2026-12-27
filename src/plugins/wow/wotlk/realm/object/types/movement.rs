@@ -194,7 +194,7 @@ impl CalculateMetadata for MovementSpeed {
     }
 }
 
-#[derive(BinRead, BinWrite, FieldsMetadata, Serialize, PartialEq, Debug)]
+#[derive(BinRead, BinWrite, FieldsMetadata, Serialize, PartialEq, Debug, Default)]
 pub struct MovementInfo {
     pub movement_flags: MovementFlags,
     pub movement_extra_flags: MovementExtraFlags,
@@ -340,7 +340,7 @@ pub struct Point3D {
     pub z: f32,
 }
 
-#[derive(BinRead, BinWrite, FieldsMetadata, Serialize, PartialEq, Debug)]
+#[derive(BinRead, BinWrite, FieldsMetadata, Serialize, PartialEq, Debug, Default)]
 pub struct OrientedPoint3D {
     pub point: Point3D,
     pub direction: f32,

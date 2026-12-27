@@ -6,6 +6,8 @@ Inspect decoded fields alongside raw packet bytes in **WoW WotLK** or [**Ultima 
 
 ![Tentacli packet inspector](https://github.com/user-attachments/assets/ce5b7565-ec3f-4955-a78f-1f085724b318)
 
+Press `O` to browse live objects, `Space` to pin one and `Tab` to follow its changes. On a GUID or serial, `F` pins the object and filters the log. `Esc` clears the filter.
+
 On top of Tentacli, you can build automated clients that share a common context.  
 The context (`anymap2`) is shared across all plugins and connections, used to store protocol state and processing logic, and is available for both read and write access at runtime (`Arc<RwLock<CtxMap>>`).
 

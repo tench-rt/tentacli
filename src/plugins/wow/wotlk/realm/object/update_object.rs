@@ -423,6 +423,7 @@ impl CalculateMetadata for ObjectTypeId {
     }
 }
 
+#[derive(Serialize)]
 pub struct Object {
     pub guid: PackedGuid,
     pub object_type_id: ObjectTypeId,
@@ -567,6 +568,27 @@ mod tests {
             dynamic_object_fields: BTreeMap::new(),
             corpse_fields: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn object_source_reads_full_guid_and_current_fields_only() {
+        let guid = PackedGuid(0xf130000123456789);
+        let mut ctx = CtxMap::default();
+        let mut unit = unit_object(guid);
+        unit.unit_fields
+            .insert(UnitField::Health, FieldValue::Integer(42));
+        ctx.insert(ObjectMap::from([(guid, unit)]));
+        let source = super::super::source();
+        let rows = (source.list)(&ctx);
+        assert_eq!(rows[0].id, guid.0);
+        assert_eq!(rows[0].kind, "NPC");
+        let state = (source.inspect)(&ctx, guid.0).unwrap();
+        assert_eq!(state["guid"], guid.0);
+        assert_eq!(state["unit"]["Health"], 42);
+        assert!(state.get("player").is_none());
+        apply_mutations(&mut ctx, vec![ObjectMutation::OutOfRange(guid)], 0, 10);
+        assert!((source.list)(&ctx).is_empty());
+        assert!((source.inspect)(&ctx, guid.0).is_none());
     }
 
     #[test]

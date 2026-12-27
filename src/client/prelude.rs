@@ -1,4 +1,5 @@
 pub use crate::client::ConfigParser;
+pub use crate::client::objects::{ObjectRow, ObjectSource};
 pub use crate::client::packet::prelude::*;
 pub use crate::client::plugin::*;
 pub use crate::client::reconnect::{DisconnectReason, ReconnectPolicy, RecoveryAction};

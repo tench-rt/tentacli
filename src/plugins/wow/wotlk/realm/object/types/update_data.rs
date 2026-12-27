@@ -1,7 +1,7 @@
 use binrw::{BinRead, BinResult, BinWrite, Endian};
 use bitflags::bitflags;
 use serde::Serialize;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::io::{Read, Seek, Write};
 
 use crate::client::prelude::*;
@@ -151,138 +151,82 @@ impl UpdateData {
         (values_stream, values_limit)
     }
 
-    fn try_group<F: FieldEnum>(
+    fn field_offsets<F: FieldEnum>(
         &self,
-        fields: &BTreeMap<F, FieldValue>,
         group: &str,
-        slot: u32,
-        present_slots: &HashSet<u32>,
+        fields: &BTreeMap<F, FieldValue>,
         ctx: &mut MetadataContext,
-    ) -> Option<u32> {
-        let variant = F::get_variant_by_index(slot)?;
-        let field_value = fields.get(&variant)?;
-
-        let layout_slots = F::get_layout_slots(&variant);
-
-        // Count how many u32 slots are physically present in the stream
-        let mut present_count = 0usize;
-        for s in slot..(slot + layout_slots) {
-            if present_slots.contains(&s) {
-                present_count += 1;
+    ) {
+        // Only set mask bits contribute a u32 to the wire stream. A Values
+        // block can omit the object type and even one half of a GUID.
+        for (field, value) in fields {
+            let base = F::get_index(field);
+            let limit = base + F::get_layout_slots(field);
+            let first = self.raw_indices.partition_point(|&slot| slot < base);
+            let end = self.raw_indices.partition_point(|&slot| slot < limit);
+            if first == end {
+                continue;
             }
-        }
 
-        let base_offset = ctx.offset;
-        let total_size = present_count * 4;
-
-        let field_key = format!("{}/{}/{}", ctx.current_key, group, variant.get_field_name());
-
-        // Metadata for the whole field
-        ctx.metadata.insert(
-            field_key.clone(),
-            MetadataValue {
-                size: total_size,
-                offset: base_offset,
-            },
-        );
-
-        // Element-level metadata
-        if field_value.is_array_like() {
-            match field_value {
-                // ---- CustomArray = array of rows (struct-like) ----
-                FieldValue::CustomArray(rows) => {
-                    let mut stream_offset = base_offset;
-
-                    for (logical_index, row) in rows.iter().enumerate() {
-                        // Render this element if at least one slot in the row is present
-                        let has_any = row.iter().any(|slot| slot.is_some());
-
-                        // Physical size of this row in bytes
-                        let row_size: usize = row
-                            .iter()
-                            .map(|slot| match slot {
-                                Some(v) => v.len(),
-                                None => 4, // Empty slot still occupies one u32 in the stream
-                            })
-                            .sum();
-
-                        if has_any {
-                            let element_key = format!("{}/{}", field_key, logical_index);
-
-                            ctx.metadata.insert(
-                                element_key,
-                                MetadataValue {
-                                    size: row_size,
-                                    offset: stream_offset,
-                                },
-                            );
-                        }
-
-                        stream_offset += row_size;
-                    }
+            let key = format!("{}/{}/{}", ctx.current_key, group, field.get_field_name());
+            let offset = ctx.offset + first * 4;
+            ctx.metadata.insert(
+                key.clone(),
+                MetadataValue {
+                    offset,
+                    size: (end - first) * 4,
+                },
+            );
+            if !value.is_array_like() {
+                if matches!(value, FieldValue::TwoShorts(_)) {
+                    Self::short_offsets(ctx, &key, offset);
                 }
+                continue;
+            }
 
-                // ---- All other array types (IntegerArray, LongArray, etc.) ----
-                _ => {
-                    let stride = field_value.element_stride_slots(); // u32 slots per logical element
+            let stride = match value {
+                FieldValue::CustomArray(rows) => rows.first().map_or(1, |row| row.len().max(1)),
+                _ => value.element_stride_slots(),
+            };
+            for (i, &slot) in self.raw_indices[first..end].iter().enumerate() {
+                let relative = (slot - base) as usize;
+                let index = relative / stride;
+                let element = format!("{key}/{index}");
+                let offset = offset + i * 4;
+                ctx.metadata
+                    .entry(element.clone())
+                    .or_insert(MetadataValue { offset, size: 0 })
+                    .size += 4;
 
-                    let mut logical_index = 0usize;
-                    let mut stream_index = 0usize;
-
-                    let end_slot = slot + layout_slots;
-                    let mut s = slot;
-
-                    while s < end_slot {
-                        // Check only the first slot of the logical element
-                        let element_present = present_slots.contains(&s);
-
-                        let should_render = match field_value {
-                            FieldValue::IntegerArray(v) => {
-                                v.get(logical_index).and_then(|x| *x).is_some()
-                            }
-                            FieldValue::FloatArray(v) => {
-                                v.get(logical_index).and_then(|x| *x).is_some()
-                            }
-                            FieldValue::BytesArray(v) => {
-                                v.get(logical_index).and_then(|x| *x).is_some()
-                            }
-                            FieldValue::TwoShortsArray(v) => {
-                                v.get(logical_index).and_then(|x| *x).is_some()
-                            }
-                            FieldValue::LongArray(v) => {
-                                v.get(logical_index).and_then(|x| *x).is_some()
-                            }
-                            _ => false,
-                        };
-
-                        if element_present && should_render {
-                            let element_key = format!("{}/{}", field_key, logical_index);
-
-                            ctx.metadata.insert(
-                                element_key,
-                                MetadataValue {
-                                    size: stride * 4,
-                                    offset: base_offset + stream_index * stride * 4,
-                                },
-                            );
+                match value {
+                    FieldValue::CustomArray(rows) => {
+                        let column = relative % stride;
+                        let part = format!("{element}/{column}");
+                        ctx.metadata
+                            .insert(part.clone(), MetadataValue { offset, size: 4 });
+                        if let Some(Some(FieldValue::TwoShorts(_))) =
+                            rows.get(index).and_then(|row| row.get(column))
+                        {
+                            Self::short_offsets(ctx, &part, offset);
                         }
-
-                        // Advance physical stream index only if this element exists in the stream
-                        if element_present {
-                            stream_index += 1;
-                        }
-
-                        // Always advance by one logical element
-                        logical_index += 1;
-                        s += stride as u32;
                     }
+                    FieldValue::TwoShortsArray(_) => Self::short_offsets(ctx, &element, offset),
+                    _ => {}
                 }
             }
         }
+    }
 
-        ctx.offset += total_size;
-
-        Some(layout_slots)
+    fn short_offsets(ctx: &mut MetadataContext, key: &str, offset: usize) {
+        for index in 0..2 {
+            ctx.metadata.insert(
+                format!("{key}/{index}"),
+                MetadataValue {
+                    offset: offset + index * 2,
+                    size: 2,
+                },
+            );
+        }
     }
 }
 
@@ -448,99 +392,26 @@ impl BinWrite for UpdateData {
 
 impl CalculateMetadata for UpdateData {
     fn calculate<'a>(&self, ctx: &'a mut MetadataContext) -> &'a mut MetadataContext {
-        let present_slots: HashSet<u32> = self.raw_indices.iter().copied().collect();
-        // blocks_amount (u8)
-        ctx.offset += 1;
-
-        // mask
-        ctx.offset += (self.blocks_amount as usize) * 4;
-
-        let values_limit = self.values_limit();
-
-        let mut slot = 0u32;
-        while slot < values_limit {
-            let consumed_opt = self
-                .try_group::<ObjectField>(
-                    &self.object_fields,
-                    "object_fields",
-                    slot,
-                    &present_slots,
-                    ctx,
-                )
-                .or_else(|| {
-                    self.try_group::<UnitField>(
-                        &self.unit_fields,
-                        "unit_fields",
-                        slot,
-                        &present_slots,
-                        ctx,
-                    )
-                })
-                .or_else(|| {
-                    self.try_group::<PlayerField>(
-                        &self.player_fields,
-                        "player_fields",
-                        slot,
-                        &present_slots,
-                        ctx,
-                    )
-                })
-                .or_else(|| {
-                    self.try_group::<ItemField>(
-                        &self.item_fields,
-                        "item_fields",
-                        slot,
-                        &present_slots,
-                        ctx,
-                    )
-                })
-                .or_else(|| {
-                    self.try_group::<ContainerField>(
-                        &self.container_fields,
-                        "container_fields",
-                        slot,
-                        &present_slots,
-                        ctx,
-                    )
-                })
-                .or_else(|| {
-                    self.try_group::<GameObjectField>(
-                        &self.game_object_fields,
-                        "game_object_fields",
-                        slot,
-                        &present_slots,
-                        ctx,
-                    )
-                })
-                .or_else(|| {
-                    self.try_group::<DynamicObjectField>(
-                        &self.dynamic_object_fields,
-                        "dynamic_object_fields",
-                        slot,
-                        &present_slots,
-                        ctx,
-                    )
-                })
-                .or_else(|| {
-                    self.try_group::<CorpseField>(
-                        &self.corpse_fields,
-                        "corpse_fields",
-                        slot,
-                        &present_slots,
-                        ctx,
-                    )
-                });
-
-            if let Some(consumed) = consumed_opt {
-                slot += consumed;
-            } else {
-                if present_slots.contains(&slot) {
-                    ctx.offset += 4;
-                }
-                slot += 1;
-            }
-        }
-
+        let start = ctx.offset;
+        // The entire update includes the word count and mask. Individual
+        // fields point only at their values, in ascending mask-bit order.
+        ctx.offset += 1 + self.blocks_amount as usize * 4;
+        self.field_offsets("object_fields", &self.object_fields, ctx);
+        self.field_offsets("unit_fields", &self.unit_fields, ctx);
+        self.field_offsets("player_fields", &self.player_fields, ctx);
+        self.field_offsets("item_fields", &self.item_fields, ctx);
+        self.field_offsets("container_fields", &self.container_fields, ctx);
+        self.field_offsets("game_object_fields", &self.game_object_fields, ctx);
+        self.field_offsets("dynamic_object_fields", &self.dynamic_object_fields, ctx);
+        self.field_offsets("corpse_fields", &self.corpse_fields, ctx);
+        ctx.offset += self.raw_indices.len() * 4;
+        ctx.metadata.insert(
+            ctx.current_key.clone(),
+            MetadataValue {
+                offset: start,
+                size: ctx.offset - start,
+            },
+        );
         ctx
     }
 }
@@ -558,5 +429,45 @@ bitflags! {
         const GAMEOBJECT = 0x0020;
         const DYNAMICOBJECT = 0x0040;
         const CORPSE = 0x0080;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn sparse_values_use_physical_offsets_even_without_the_object_type() {
+        // QuestLog[1] contains just a TwoShorts column. InvSlot[1] has
+        // only its high word, InvSlot[3] has both. The last slot is unknown.
+        let mut bytes = vec![42];
+        bytes.resize(1 + 42 * 4, 0);
+        for index in [165, 327, 330, 331, 1330] {
+            bytes[1 + index / 8] |= 1 << (index % 8);
+            bytes.extend((index as u32).to_le_bytes());
+        }
+        let data = UpdateData::read_le(&mut Cursor::new(&bytes)).unwrap();
+        let mut ctx = MetadataContext {
+            current_key: "update".to_string(),
+            offset: 8,
+            ..Default::default()
+        };
+        data.calculate(&mut ctx);
+        let base = 8 + 1 + 42 * 4;
+        assert_eq!(ctx.offset, 8 + bytes.len());
+        assert_eq!(ctx.metadata["update"].size, bytes.len());
+        for (path, offset, size) in [
+            ("QuestLog/1", 0, 4),
+            ("QuestLog/1/2", 0, 4),
+            ("QuestLog/1/2/1", 2, 2),
+            ("InvSlot", 4, 12),
+            ("InvSlot/1", 4, 4),
+            ("InvSlot/3", 8, 8),
+        ] {
+            let span = &ctx.metadata[&format!("update/player_fields/{path}")];
+            assert_eq!((span.offset, span.size), (base + offset, size), "{path}");
+        }
+        assert!(!ctx.metadata.contains_key("update/player_fields/InvSlot/2"));
     }
 }
