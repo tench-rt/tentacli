@@ -1,0 +1,436 @@
+use super::*;
+use crate::plugins::tui::traits::UIComponent;
+use crossterm::event::KeyModifiers;
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use serde_json::{Value, json};
+
+type World = BTreeMap<u64, Value>;
+
+fn browser() -> Objects {
+    let mut ctx = CtxMap::default();
+    ctx.insert(World::from([
+        (11, json!({"name":"Keeper", "stats":{"hp": 70}, "x": 1})),
+        (22, json!({"name":"Silver key", "amount": 1})),
+    ]));
+    let source = ObjectSource {
+        type_label: |_, _| None,
+        is_id: |key, id| key == "id" && id != 0,
+        list: |ctx| {
+            ctx.get::<World>()
+                .unwrap()
+                .iter()
+                .map(|(&id, state)| ObjectRow {
+                    id,
+                    kind: if id == 22 { "Item" } else { "NPC" },
+                    name: state["name"].as_str().unwrap().into(),
+                    position: Some([10.0, 2.5, 0.0]),
+                })
+                .collect()
+        },
+        inspect: |ctx, id| ctx.get::<World>()?.get(&id).cloned(),
+    };
+    let mut objects = Objects {
+        context: Arc::new(tokio::sync::RwLock::new(ctx)),
+        sources: BTreeMap::from([("game", source)]),
+        ..Default::default()
+    };
+    objects.on_focus();
+    objects
+}
+
+fn update(objects: &Objects, edit: impl FnOnce(&mut World)) {
+    let mut ctx = objects.context.try_write().unwrap();
+    edit(ctx.get_mut::<World>().unwrap());
+    if let Some(observe) = ctx.get::<ContextObserver>() {
+        observe("game", &ctx);
+    }
+}
+
+async fn key(objects: &mut Objects, key: KeyCode) {
+    let echoes = objects
+        .callback(KeyEvent::new(key, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    assert!(echoes.is_empty());
+}
+
+fn draw(objects: &mut Objects, width: u16, height: u16) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    let frame = terminal
+        .draw(|frame| objects.render(frame, frame.area()))
+        .unwrap();
+    frame
+        .buffer
+        .content
+        .chunks(width as usize)
+        .map(|line| {
+            line.iter()
+                .map(|c| c.symbol())
+                .collect::<String>()
+                .trim_end()
+                .to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[tokio::test]
+async fn viewer_keeps_selection_by_id_and_filters_types_and_names() {
+    let mut objects = browser();
+    let screen = draw(&mut objects, 114, 16);
+    for label in [
+        "Object Viewer",
+        "Object Observer",
+        "Silver key",
+        "Keeper",
+        "10, 2.5, 0",
+    ] {
+        assert!(screen.contains(label), "{screen}");
+    }
+    key(&mut objects, KeyCode::Down).await;
+    update(&objects, |world| {
+        world.insert(1, json!({"name":"First"}));
+    });
+    objects.refresh();
+    assert_eq!(objects.rows[objects.selected].key(), ("game", 22));
+    key(&mut objects, KeyCode::Right).await;
+    assert_eq!(objects.kind, Some("Item"));
+    assert_eq!(objects.rows.len(), 1);
+    key(&mut objects, KeyCode::Left).await;
+    for ch in "/kEEp".chars() {
+        key(&mut objects, KeyCode::Char(ch)).await;
+    }
+    assert_eq!(objects.rows.len(), 1);
+    assert_eq!(objects.rows[0].object.name, "Keeper");
+    key(&mut objects, KeyCode::Esc).await;
+    assert_eq!(objects.rows.len(), 3);
+    for query in ["0x0000000B", "0xb", "0x000000000000000b", "11"] {
+        assert!(objects.rows[1].matches(&query.to_lowercase()));
+    }
+    assert!(!objects.rows[2].matches("16"));
+    for (w, h) in [(1, 1), (12, 4), (41, 12), (80, 14), (186, 36)] {
+        draw(&mut objects, w, h);
+    }
+}
+
+#[tokio::test]
+async fn filters_borrow_manual_pins_and_replace_only_the_temporary_pin() {
+    let mut objects = browser();
+    key(&mut objects, KeyCode::Char(' ')).await;
+    objects.follow_filter(Some(("game", 11))).await;
+    assert_eq!(objects.pins.len(), 1);
+    objects.follow_filter(Some(("game", 22))).await;
+    assert_eq!(objects.pins.len(), 2);
+    assert_eq!(objects.pins[objects.current].name, "Silver key");
+    objects.follow_filter(Some(("game", 44))).await;
+    assert_eq!(objects.pins.len(), 2);
+    assert!(!objects.pins[objects.current].visible);
+    update(&objects, |world| {
+        world.insert(44, json!({"name":"New arrival"}));
+    });
+    objects.tick();
+    assert_eq!(objects.pins[objects.current].name, "New arrival");
+    assert_eq!(objects.pins[objects.current].history[0].action, "Appeared");
+    objects.follow_filter(None).await;
+    assert_eq!(objects.pins.len(), 1);
+    assert_eq!(objects.pins[objects.current].key, ("game", 11));
+    assert!(!objects.pins[0].temporary);
+    assert!(
+        objects
+            .context
+            .read()
+            .await
+            .get::<ContextObserver>()
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn viewer_aligns_type_tabs_with_rows_and_resets_active_filters() {
+    let mut objects = browser();
+    let screen = draw(&mut objects, 141, 15);
+    assert!(
+        screen
+            .lines()
+            .any(|line| line.contains("› All") && line.contains("Keeper"))
+    );
+    assert!(screen.contains("View") && !screen.contains("Reset filters"));
+    key(&mut objects, KeyCode::Right).await;
+    for ch in "/silver".chars() {
+        key(&mut objects, KeyCode::Char(ch)).await;
+    }
+    key(&mut objects, KeyCode::Enter).await;
+    let filtered = draw(&mut objects, 141, 15);
+    assert!(filtered.contains("Reset filters") && !filtered.contains("Keeper"));
+    key(&mut objects, KeyCode::Char('C')).await;
+    assert_eq!(objects.kind, None);
+    assert!(objects.search.is_empty());
+    assert_eq!(objects.rows.len(), 2);
+    assert!(!draw(&mut objects, 141, 15).contains("Reset filters"));
+}
+
+#[tokio::test]
+async fn tabs_share_one_row_inside_the_frame_and_keep_the_pin_count_distinct() {
+    use crate::plugins::tui::theme::{FOCUS_BG, HEADER_BG, PIN_FG};
+
+    let mut objects = browser();
+    key(&mut objects, KeyCode::Char(' ')).await;
+    let mut terminal = Terminal::new(TestBackend::new(125, 18)).unwrap();
+    for (viewer, observer) in [(FOCUS_BG, HEADER_BG), (HEADER_BG, FOCUS_BG)] {
+        let frame = terminal
+            .draw(|frame| objects.render(frame, frame.area()))
+            .unwrap();
+        let lines = frame
+            .buffer
+            .content
+            .chunks(125)
+            .take(2)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+            .collect::<Vec<_>>();
+        assert!(lines[0].starts_with('╭') && !lines[0].contains("Object"));
+        assert!(!lines[1].contains('╭'));
+        for (text, color) in [
+            ("Object Viewer", viewer),
+            ("Object Observer", observer),
+            ("1", PIN_FG),
+        ] {
+            let (prefix, _) = lines[1].split_once(text).unwrap();
+            assert_eq!(frame.buffer[(prefix.chars().count() as u16, 1)].bg, color);
+        }
+        key(&mut objects, KeyCode::Tab).await;
+    }
+    let compact = draw(&mut objects, 60, 12);
+    assert!(compact.contains("Object Viewer") && compact.contains("Object Observer"));
+    assert!(compact.contains("Keeper"));
+}
+
+#[tokio::test]
+async fn filter_hints_follow_the_selected_object_in_both_tabs() {
+    let mut objects = browser();
+    assert!(draw(&mut objects, 60, 12).contains("F  Filter packets"));
+    objects.follow_filter(Some(("game", 11))).await;
+    for _ in 0..2 {
+        let screen = draw(&mut objects, 125, 18);
+        assert!(screen.contains("F  Clear filter") && !screen.contains("Reset filter"));
+        key(&mut objects, KeyCode::Tab).await;
+    }
+    key(&mut objects, KeyCode::Down).await;
+    assert!(draw(&mut objects, 125, 18).contains("F  Filter packets"));
+    key(&mut objects, KeyCode::Enter).await;
+    assert!(draw(&mut objects, 125, 18).contains("F  Filter packets"));
+    key(&mut objects, KeyCode::Left).await;
+    assert!(draw(&mut objects, 125, 18).contains("F  Clear filter"));
+    key(&mut objects, KeyCode::Tab).await;
+    for ch in "/absent".chars() {
+        key(&mut objects, KeyCode::Char(ch)).await;
+    }
+    key(&mut objects, KeyCode::Enter).await;
+    let screen = draw(&mut objects, 125, 18);
+    assert!(!screen.contains("F  Filter packets") && !screen.contains("F  Clear filter"));
+}
+
+#[tokio::test]
+async fn history_preserves_the_visible_change_until_home_resumes_tracking() {
+    let mut objects = browser();
+    key(&mut objects, KeyCode::Enter).await;
+    for x in 2..=30 {
+        update(&objects, |world| {
+            world.get_mut(&11).unwrap()["x"] = x.into()
+        });
+    }
+    objects.tick();
+    draw(&mut objects, 125, 16);
+    let wheel = MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column: objects.history_area.x + 1,
+        row: objects.history_area.y + 2,
+        modifiers: KeyModifiers::NONE,
+    };
+    objects.mouse(wheel);
+    assert_eq!(objects.pins[0].history_scroll, 3);
+    key(&mut objects, KeyCode::Down).await;
+    assert_eq!(objects.pins[0].history_scroll, 4);
+    let first = objects.pins[0].history[4].text.clone();
+    update(&objects, |world| {
+        world.get_mut(&11).unwrap()["x"] = 31.into()
+    });
+    objects.tick();
+    let pin = &objects.pins[0];
+    assert_eq!(pin.history[pin.history_scroll].text, first);
+    key(&mut objects, KeyCode::End).await;
+    assert_eq!(objects.pins[0].history_scroll, 31 - objects.page);
+    key(&mut objects, KeyCode::PageUp).await;
+    assert_eq!(objects.pins[0].history_scroll, 31 - 2 * objects.page);
+    key(&mut objects, KeyCode::Home).await;
+    assert_eq!(objects.pins[0].history_scroll, 0);
+    assert!(draw(&mut objects, 125, 16).contains("30 → 31"));
+    key(&mut objects, KeyCode::Tab).await;
+    draw(&mut objects, 125, 16);
+    objects.mouse(wheel);
+    assert_eq!(objects.selected, 1);
+    key(&mut objects, KeyCode::Tab).await;
+    assert_eq!(objects.pane, Pane::History);
+    key(&mut objects, KeyCode::Enter).await;
+    assert_eq!(objects.pane, Pane::State);
+    assert!(draw(&mut objects, 60, 16).contains("Current state"));
+    key(&mut objects, KeyCode::Enter).await;
+    assert!(draw(&mut objects, 60, 16).contains("History"));
+}
+
+#[tokio::test]
+async fn observer_formats_floats_without_losing_changes_or_integer_precision() {
+    let mut objects = browser();
+    let guid = 0xF130_003B_AA00_D6A3_u64;
+    let x = 10264.4_f32;
+    update(&objects, |world| {
+        world.insert(
+            11,
+            json!({"guid":guid,"position":{"x":x},"precise":1.23456789012345}),
+        );
+    });
+    key(&mut objects, KeyCode::Enter).await;
+    let screen = draw(&mut objects, 165, 20);
+    assert!(screen.contains(&guid.to_string()));
+    assert!(screen.contains("1.23456789012345"));
+    assert!(screen.contains("position.x") && !screen.contains("10264.400390625"));
+    update(&objects, |world| {
+        world.get_mut(&11).unwrap()["position"]["x"] = x.next_up().into();
+    });
+    objects.tick();
+    let change = &objects.pins[0].history[0];
+    assert_eq!(change.path, "position.x");
+    assert_eq!(change.text, format!("10264.4 → {:?}", x.next_up()));
+}
+
+#[tokio::test]
+async fn long_state_scrolls_immediately_and_each_pane_keeps_its_position() {
+    let mut objects = browser();
+    update(&objects, |world| {
+        world.get_mut(&11).unwrap()["values"] = json!((0..54).collect::<Vec<_>>());
+    });
+    key(&mut objects, KeyCode::Enter).await;
+    let screen = draw(&mut objects, 150, 25);
+    assert!(screen.contains("Focus history") && screen.contains("Scroll state"));
+    key(&mut objects, KeyCode::Down).await;
+    assert_eq!(objects.field_scroll, 1);
+    key(&mut objects, KeyCode::End).await;
+    assert!(draw(&mut objects, 150, 25).contains("values[53]"));
+    let last = objects.field_scroll;
+    key(&mut objects, KeyCode::Enter).await;
+    let screen = draw(&mut objects, 150, 25);
+    assert!(screen.contains("Focus state") && screen.contains("Scroll history"));
+    key(&mut objects, KeyCode::Home).await;
+    assert_eq!(objects.field_scroll, last);
+    let click = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: objects.fields_area.x + 1,
+        row: objects.fields_area.y + 2,
+        modifiers: KeyModifiers::NONE,
+    };
+    objects.mouse(click);
+    assert_eq!(objects.pane, Pane::State);
+    objects.mouse(MouseEvent {
+        kind: MouseEventKind::ScrollUp,
+        ..click
+    });
+    assert_eq!(objects.field_scroll, last - 3);
+    key(&mut objects, KeyCode::PageUp).await;
+    assert_eq!(objects.field_scroll, last - 3 - objects.page);
+    assert_eq!(objects.pins[0].history_scroll, 0);
+    key(&mut objects, KeyCode::Home).await;
+    assert_eq!(objects.field_scroll, 0);
+}
+
+#[tokio::test]
+async fn all_pins_follow_changes_between_frames_while_closed() {
+    let mut objects = browser();
+    key(&mut objects, KeyCode::Char(' ')).await;
+    key(&mut objects, KeyCode::Down).await;
+    key(&mut objects, KeyCode::Enter).await;
+    assert_eq!(objects.pins.len(), 2);
+    key(&mut objects, KeyCode::Esc).await;
+    assert!(!objects.opened);
+    update(&objects, |world| {
+        world.get_mut(&11).unwrap()["stats"]["hp"] = 55.into();
+        world.remove(&22);
+    });
+    update(&objects, |_| {});
+    update(&objects, |world| {
+        world.insert(22, json!({"name":"New key", "amount":2}));
+    });
+    objects.tick();
+    let first = &objects.pins[0];
+    assert_eq!(first.history.len(), 2);
+    assert_eq!(first.history[0].path, "stats.hp");
+    assert_eq!(first.history[0].text, "70 → 55");
+    assert_eq!(
+        first.fields.iter().filter(|f| f.changed.is_some()).count(),
+        1
+    );
+    assert_eq!(objects.pins[1].history.len(), 3);
+    objects.on_focus();
+    let screen = draw(&mut objects, 120, 16);
+    for label in ["Returned", "Removed", "New key", "Current state"] {
+        assert!(screen.contains(label), "{screen}");
+    }
+    key(&mut objects, KeyCode::Left).await;
+    assert!(
+        draw(&mut objects, 120, 16)
+            .lines()
+            .any(|line| line.contains("stats.hp") && line.contains("70 → 55"))
+    );
+    for _ in 0..2 {
+        key(&mut objects, KeyCode::Char(' ')).await;
+    }
+    assert!(
+        objects
+            .context
+            .read()
+            .await
+            .get::<ContextObserver>()
+            .is_none()
+    );
+    assert!(draw(&mut objects, 120, 16).contains("Pin an object"));
+}
+
+#[tokio::test]
+async fn slow_frames_keep_the_latest_state_and_report_skipped_updates() {
+    let mut objects = browser();
+    key(&mut objects, KeyCode::Enter).await;
+    for x in 2..=80 {
+        update(&objects, |world| {
+            world.get_mut(&11).unwrap()["x"] = x.into()
+        });
+    }
+    objects.tick();
+    let pin = &objects.pins[0];
+    assert_eq!(pin.history[0].text, "79 → 80");
+    assert!(pin.history.iter().any(|entry| entry.action == "Gap"));
+    for x in 81..=400 {
+        update(&objects, |world| {
+            world.get_mut(&11).unwrap()["x"] = x.into()
+        });
+        objects.tick();
+    }
+    let pin = &objects.pins[0];
+    assert_eq!(pin.history.len(), 256);
+    assert_eq!(pin.history[0].text, "399 → 400");
+}
+
+#[tokio::test]
+async fn equal_ids_on_different_connections_do_not_share_pins() {
+    let mut objects = browser();
+    objects.sources.insert("other", objects.sources["game"]);
+    objects.refresh();
+    key(&mut objects, KeyCode::Char(' ')).await;
+    objects.selected = 2;
+    key(&mut objects, KeyCode::Char(' ')).await;
+    update(&objects, |world| {
+        world.remove(&11);
+    });
+    objects.tick();
+    assert!(!objects.pins[0].visible);
+    assert!(objects.pins[1].visible);
+    assert_eq!(objects.pins[1].history.len(), 1);
+}

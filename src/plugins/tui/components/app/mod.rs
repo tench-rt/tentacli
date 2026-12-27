@@ -1,5 +1,7 @@
 use async_event_emitter::AsyncEventEmitter;
-use crossterm::event::{Event, EventStream, KeyCode, KeyEvent};
+use crossterm::event::{
+    DisableMouseCapture, EnableMouseCapture, Event, EventStream, KeyCode, KeyEvent, KeyEventKind,
+};
 use futures::{FutureExt, StreamExt};
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Margin, Rect};
@@ -15,13 +17,17 @@ use tokio::sync::mpsc::Sender;
 use tokio_util::sync::CancellationToken;
 
 pub mod events;
+#[cfg(all(test, any(feature = "uo", feature = "wow-wotlk")))]
+mod tests;
 
+use crate::client::SharedContext;
 use crate::client::prelude::*;
 use crate::events_runtime;
-use crate::plugins::tui::components::app::events::{ChoicesEvent, OutputEvent};
+use crate::plugins::tui::components::app::events::{ChoicesEvent, ClearFilter, OutputEvent};
 use crate::plugins::tui::components::json_navigator::{self, JsonNavigator};
 use crate::plugins::tui::components::log_viewer::{self, LogViewer};
 use crate::plugins::tui::components::modal::Modal;
+use crate::plugins::tui::components::objects::Objects;
 use crate::plugins::tui::events::traits::{
     EventHandler, EventSystem, EventsRuntime, WithEventSystem,
 };
@@ -33,12 +39,14 @@ use crate::plugins::tui::traits::{Focusable, UIComponent};
 pub struct App {
     app_name: String,
     event_system: EventSystem,
-    output_items: Vec<OutputItem>,
+    output_items: Vec<(ServerLabel, OutputItem)>,
+    selected_label: Option<ServerLabel>,
     echo_senders: Arc<HashMap<ServerLabel, Sender<Echo>>>,
     shutdown: CancellationToken,
 
     // app components
     modal: Modal,
+    objects: Objects,
     log_viewer: LogViewer,
     json_navigator: JsonNavigator,
 }
@@ -51,13 +59,88 @@ impl App {
         }
     }
 
+    async fn key(&mut self, event: KeyEvent) -> anyhow::Result<()> {
+        if event.code == KeyCode::Char('q') && !self.objects.searching() {
+            self.emit_down(event).await?;
+        } else if self.modal.holds_focus() {
+            self.modal.emit_down(event).await?;
+        } else if matches!(event.code, KeyCode::Char('f' | 'F')) && !self.objects.searching() {
+            self.filter().await?;
+        } else if self.objects.holds_focus() {
+            self.objects.emit_down(event).await?;
+        } else if event.code == KeyCode::Esc && self.log_viewer.filter_target().is_some() {
+            self.apply_filter(None).await?;
+        } else if matches!(event.code, KeyCode::Char('o' | 'O')) {
+            self.objects.on_focus();
+        } else if self.json_navigator.holds_focus() {
+            self.json_navigator.emit_down(event).await?;
+        } else if self.log_viewer.holds_focus() {
+            if event.code == KeyCode::Right {
+                self.json_navigator.on_focus();
+            }
+            self.log_viewer.emit_down(event).await?;
+        }
+        Ok(())
+    }
+
+    async fn filter(&mut self) -> anyhow::Result<()> {
+        let active = self.log_viewer.filter_target();
+        let target = if self.objects.holds_focus() {
+            let Some(target) = self.objects.selected() else {
+                return Ok(());
+            };
+            self.objects.close();
+            (active != Some((target.0, target.1))).then_some(target)
+        } else if let (Some(label), Some(id), Some(source)) = (
+            self.selected_label,
+            self.json_navigator.selected_id(),
+            self.json_navigator.source,
+        ) {
+            (active != Some((label, id))).then_some((label, id, source))
+        } else if active.is_some() && !self.json_navigator.holds_focus() {
+            None
+        } else {
+            return Ok(());
+        };
+        self.apply_filter(target).await
+    }
+
+    async fn apply_filter(
+        &mut self,
+        target: Option<(ServerLabel, u64, ObjectSource)>,
+    ) -> anyhow::Result<()> {
+        self.objects
+            .follow_filter(target.map(|(label, id, _)| (label, id)))
+            .await;
+        if let Some(index) = self.log_viewer.filter(target, &self.output_items) {
+            self.select(index).await?;
+        } else {
+            self.selected_label = None;
+            self.json_navigator.clear();
+        }
+        Ok(())
+    }
+
+    async fn select(&mut self, index: usize) -> anyhow::Result<()> {
+        if let Some((label, item)) = self.output_items.get(index) {
+            self.selected_label = Some(*label);
+            self.json_navigator.source = self.objects.source(label);
+            self.json_navigator.filter_id = self.log_viewer.filter_target().map(|(_, id)| id);
+            self.emit_down(json_navigator::events::SetItem(item.clone()))
+                .await?;
+        }
+        Ok(())
+    }
+
     pub fn handle_run(
         broadcast_rx: async_broadcast::Receiver<OrderedOutput>,
         echo_senders: Arc<HashMap<ServerLabel, Sender<Echo>>>,
         shutdown: CancellationToken,
+        context: SharedContext,
     ) -> Task {
         tokio::spawn(async move {
             let mut app = App::new("TENTACLI");
+            app.objects = Objects::new(context);
             app.echo_senders = echo_senders.clone();
             app.shutdown = shutdown.clone();
 
@@ -69,54 +152,40 @@ impl App {
 
             let mut reader = EventStream::new();
             // RAII guard: ensures the terminal is restored on any exit
-            let _guard = TerminalGuard;
+            let mut guard = TerminalGuard { mouse: false };
             let mut terminal = ratatui::init();
             let mut ticker = tokio::time::interval(Duration::from_millis(25));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut target: ServerLabel = "";
             let mut next_event = reader.next().fuse();
 
             loop {
                 let mut all_echoes: Vec<Echo> = app.try_update_all().await?;
+                guard.capture_mouse(app.objects.holds_focus() && !app.modal.holds_focus())?;
 
                 tokio::select! {
-                    biased;
-
                     _ = shutdown.cancelled() => {
-                        ratatui::restore();
                         break;
                     },
 
                     Some(Ok(event)) = &mut next_event => {
                         next_event = reader.next().fuse();
 
-                        if let Event::Key(event) = event {
-                            if event.code == KeyCode::Char('q') {
-                                app.emit_down(event).await?;
-                                continue;
-                            }
-
-                            if app.modal.holds_focus() {
-                                app.modal.emit_down(event).await?;
-                                continue;
-                            }
-
-                            if app.json_navigator.holds_focus() {
-                                app.json_navigator.emit_down(event).await?;
-                                continue;
-                            }
-
-                            if app.log_viewer.holds_focus() {
-                                if event.code == KeyCode::Right {
-                                    app.json_navigator.on_focus();
-                                }
-
-                                app.log_viewer.emit_down(event).await?;
-                                continue;
-                            }
+                        match event {
+                            Event::Key(event) if event.kind != KeyEventKind::Release => app.key(event).await?,
+                            Event::Mouse(event) if guard.mouse => app.objects.mouse(event),
+                            _ => {}
                         }
+                    },
+                    _ = ticker.tick() => {
+                        app.objects.tick();
+                        terminal.draw(|frame| {
+                            app.render(frame, frame.area());
+                        })?;
                     },
                     Ok(OrderedOutput { label, outputs, .. }) = ordered_rx.recv() => {
                         let mut output_items = vec![];
+                        app.objects.invalidate();
 
                         for output in &*outputs {
                             match output {
@@ -144,14 +213,9 @@ impl App {
 
                         // keep the output order according as expected
                         if !output_items.is_empty() {
-                            app.output_items.extend_from_slice(&output_items);
-                            app.emit_down(OutputEvent { items: output_items }).await?;
+                            app.output_items.extend(output_items.iter().cloned().map(|item| (label, item)));
+                            app.emit_down(OutputEvent { label: label.to_string(), items: output_items }).await?;
                         }
-                    },
-                    _ = ticker.tick() => {
-                        terminal.draw(|frame| {
-                            app.render(frame, frame.area());
-                        })?;
                     },
                 }
 
@@ -180,12 +244,14 @@ impl EventHandler<log_viewer::events::SelectedIndex> for App {
         &mut self,
         event: log_viewer::events::SelectedIndex,
     ) -> anyhow::Result<Vec<Echo>> {
-        let index = event.0;
-        if let Some(item) = self.output_items.get(index) {
-            self.emit_down(json_navigator::events::SetItem(item.clone()))
-                .await?;
-        }
+        self.select(event.0).await?;
+        Ok(vec![])
+    }
+}
 
+impl EventHandler<ClearFilter> for App {
+    async fn callback(&mut self, _: ClearFilter) -> anyhow::Result<Vec<Echo>> {
+        self.apply_filter(None).await?;
         Ok(vec![])
     }
 }
@@ -206,8 +272,8 @@ impl EventHandler<KeyEvent> for App {
 
 events_runtime! {
     impl EventsRuntime for App {
-        local_events = [log_viewer::events::SelectedIndex, KeyEvent];
-        children = [modal, log_viewer, json_navigator];
+        local_events = [log_viewer::events::SelectedIndex, ClearFilter, KeyEvent];
+        children = [modal, objects, log_viewer, json_navigator];
     }
 }
 
@@ -268,7 +334,16 @@ impl UIComponent for App {
         self.log_viewer.render(frame, left_column);
         self.json_navigator.render(frame, right_column);
 
-        // modal on top
+        if self.objects.holds_focus() {
+            let width = rect.width.saturating_mul(88) / 100;
+            let objects_layout = center(
+                rect,
+                Constraint::Length(width.min(176)),
+                Constraint::Percentage(80),
+            );
+            self.objects.render(frame, objects_layout);
+        }
+        // Server choices take precedence over browsing.
         self.modal.render(frame, modal_layout);
     }
 }
@@ -279,10 +354,28 @@ pub enum OutputItem {
     Packet(Packet),
 }
 
-struct TerminalGuard;
+struct TerminalGuard {
+    mouse: bool,
+}
+
+impl TerminalGuard {
+    // Keep normal terminal selection available outside the object window.
+    fn capture_mouse(&mut self, enabled: bool) -> std::io::Result<()> {
+        if enabled != self.mouse {
+            if enabled {
+                crossterm::execute!(std::io::stdout(), EnableMouseCapture)?;
+            } else {
+                crossterm::execute!(std::io::stdout(), DisableMouseCapture)?;
+            }
+            self.mouse = enabled;
+        }
+        Ok(())
+    }
+}
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
+        let _ = self.capture_mouse(false);
         ratatui::restore();
     }
 }

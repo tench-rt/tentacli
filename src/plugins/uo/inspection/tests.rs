@@ -99,6 +99,71 @@ async fn login_packets_can_be_annotated_before_world_setup() {
 }
 
 #[tokio::test]
+async fn object_source_merges_status_and_individual_vitals() {
+    let cfg = Arc::new(config());
+    let context = world_context(&cfg);
+    let source = Inspector::source();
+    let mut body = vec![0, 0, 0x49, 0x41];
+    body.extend_from_slice(b"Scout");
+    body.resize(34, 0);
+    body.extend([0, 53, 0, 70, 0, 1, 0]);
+    for stat in [46_u16, 35, 10, 30, 35, 8, 10] {
+        body.extend(stat.to_be_bytes());
+    }
+    body.extend([0; 8]);
+    let status = protocol::frame(0x11, true, &body).unwrap();
+    let mana = [0xA2, 0, 0, 0x49, 0x41, 0, 10, 0, 7];
+    for frame in [MOVING.as_slice(), &status, &mana] {
+        let (_, events) = handle(&context, frame).await;
+        apply(&mut *context.write().await, events);
+    }
+    let state = (source.inspect)(&*context.read().await, 18753).unwrap();
+    assert_eq!(state["mana"], 7);
+    assert_eq!(state["max_mana"], 10);
+    assert_eq!(state["stamina"], 30);
+    assert_eq!(state["strength"], 46);
+    assert!(state.get("stats").is_none());
+}
+
+#[tokio::test]
+async fn object_source_tracks_visible_state_and_excludes_late_replies() {
+    let cfg = Arc::new(config());
+    let context = world_context(&cfg);
+    let source = Inspector::source();
+    let id = 18753;
+    let hits = [0xA1, 0, 0, 0x49, 0x41, 0, 70, 0, 53];
+    for frame in [MOVING.as_slice(), &mobile_name("Scout"), &hits] {
+        let (_, events) = handle(&context, frame).await;
+        apply(&mut *context.write().await, events);
+    }
+    {
+        let ctx = context.read().await;
+        let rows = (source.list)(&ctx);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, id);
+        assert_eq!(rows[0].kind, "Animal");
+        assert_eq!(rows[0].name, "Scout");
+        let state = (source.inspect)(&ctx, id).unwrap();
+        assert_eq!(state["hits"], 53);
+        assert_eq!(state["x"], 1598);
+        assert!((source.inspect)(&ctx, id + (1 << 32)).is_none());
+    }
+    for frame in [REMOVE.as_slice(), &mobile_name("Late")] {
+        let (_, events) = handle(&context, frame).await;
+        let mut ctx = context.write().await;
+        apply(&mut ctx, events);
+        assert!((source.list)(&ctx).is_empty());
+        assert!((source.inspect)(&ctx, id).is_none());
+    }
+    let (_, events) = handle(&context, &MOVING).await;
+    let mut ctx = context.write().await;
+    apply(&mut ctx, events);
+    let state = (source.inspect)(&ctx, id).unwrap();
+    assert!(state.get("hits").is_none());
+    assert!(state.get("name").is_none());
+}
+
+#[tokio::test]
 async fn world_objects_and_lookups_change_only_on_set_context() {
     let cfg = Arc::new(config());
     let context = world_context(&cfg);

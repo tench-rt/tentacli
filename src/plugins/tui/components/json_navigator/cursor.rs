@@ -2,11 +2,12 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::mem;
 
-use crate::plugins::tui::components::json_navigator::helpers::format_json;
+use crate::plugins::tui::components::json_navigator::helpers::format_value;
 
 #[derive(Default)]
 pub struct JsonCursor {
     pub origin: Value,
+    pub formatted: String,
     pub state: State,
     pub spans: HashMap<String, ValueSpan>,
 }
@@ -27,7 +28,8 @@ impl JsonCursor {
 
         self.origin = origin;
         self.state = State::new(keys)?;
-        self.spans = build_all_value_spans(&format_json(json_string), &self.origin);
+        self.formatted = format_value(&self.origin, 0);
+        self.spans = build_all_value_spans(&self.formatted, &self.origin);
 
         Ok(())
     }
@@ -166,6 +168,7 @@ impl JsonCursor {
 
     pub fn reset(&mut self) {
         self.origin = Value::Null;
+        self.formatted.clear();
         self.state = State::default();
         self.spans.clear();
     }

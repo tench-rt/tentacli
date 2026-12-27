@@ -9,6 +9,7 @@ mod monster_move;
 mod name_query;
 mod names;
 mod player_move;
+mod source;
 pub mod types;
 mod update_object;
 
@@ -21,6 +22,7 @@ pub use names::{
     CreatureIdentity, GameObjectIdentity, ItemIdentity, ObjectNameRegistry, PetIdentity,
     PlayerIdentity,
 };
+pub use source::source;
 pub use types::packed_guid::PackedGuid;
 pub use types::unit::{Class, Gender, PowerType, Race};
 pub use update_object::{Object, ObjectTypeId};

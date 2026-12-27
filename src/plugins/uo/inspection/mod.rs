@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value};
 
-use crate::client::{CtxMap, MetadataValue, Packet};
+use crate::client::{CtxMap, MetadataValue, ObjectSource, Packet};
 use crate::plugins::uo::config::Config;
 use crate::plugins::uo::opcodes::Opcode;
 
@@ -29,6 +29,48 @@ pub struct Inspector {
 }
 
 impl Inspector {
+    pub fn source() -> ObjectSource {
+        ObjectSource {
+            type_label: |key, value| {
+                matches!(key, "object_type" | "object_type_name").then_some(value)
+            },
+            is_id: |field, id| {
+                (1..0x8000_0000).contains(&id)
+                    && matches!(
+                        field,
+                        "serial"
+                            | "serials"
+                            | "source"
+                            | "target"
+                            | "attacker"
+                            | "defender"
+                            | "player"
+                            | "mobile"
+                            | "vendor"
+                            | "corpse"
+                            | "follower"
+                            | "owner"
+                            | "container"
+                            | "local_container"
+                            | "remote_container"
+                            | "item"
+                            | "parent"
+                    )
+            },
+            list: |ctx| {
+                ctx.get::<Self>()
+                    .map(|s| s.objects.list(&s.catalog))
+                    .unwrap_or_default()
+            },
+            inspect: |ctx, id| {
+                let inspector = ctx.get::<Self>()?;
+                inspector
+                    .objects
+                    .inspect(id.try_into().ok()?, &inspector.catalog)
+            },
+        }
+    }
+
     pub fn new(catalog: Arc<Catalog>) -> Self {
         Self {
             objects: Objects::default(),

@@ -12,6 +12,7 @@ use tokio::sync::RwLock;
 use tokio::sync::mpsc::{self, Sender};
 use tokio_util::sync::CancellationToken;
 
+pub mod objects;
 pub mod packet;
 pub mod plugin;
 pub mod prelude;

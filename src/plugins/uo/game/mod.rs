@@ -145,6 +145,10 @@ impl NetworkPlugin for GamePlugin {
 pub struct Processors;
 
 impl ProcessorPlugin for Processors {
+    fn object_source(&self) -> Option<ObjectSource> {
+        Some(Inspector::source())
+    }
+
     fn get_processors(&self) -> Vec<Box<dyn Processor>> {
         vec![
             Box::new(init::InitProcessor::default()),

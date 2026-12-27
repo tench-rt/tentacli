@@ -59,7 +59,8 @@ impl NetworkPlugin for TestPlugin {
         packets.send(vec![Packet::default()]).await?;
         Ok(())
     }
-    fn on_disconnect(&self, reason: &DisconnectReason, _: &mut CtxMap) {
+    fn on_disconnect(&self, reason: &DisconnectReason, ctx: &mut CtxMap) {
+        ctx.remove::<usize>();
         let _ = self.ends.send(reason.clone());
     }
     fn recovery_action(&self, reason: &DisconnectReason, _: u32) -> RecoveryAction {
@@ -134,6 +135,10 @@ impl PacketHandler for Codec {
             ),
             PacketOpcode::U8(4) => Request::PauseInitialization,
             PacketOpcode::U8(5) => Request::ResumeInitialization,
+            PacketOpcode::U8(6) => Request::SetContext(Some(Box::new(|ctx| {
+                let count = ctx.get::<usize>().copied().unwrap_or_default();
+                ctx.insert(count + 1);
+            }))),
             PacketOpcode::U8(code) => Request::Disconnect(code.into()),
             _ => unreachable!(),
         };
@@ -414,6 +419,30 @@ async fn disconnect_reports_scheduled_retry_and_shutdown_interrupts_it() {
     assert!(matches!(disconnected.outputs.last(),
         Some(HandlerOutput::Disconnected { reason: DisconnectReason::PeerClosed, retry: Some((LABEL, wait)) })
         if *wait == Duration::from_secs(30)));
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn context_observer_sees_each_committed_update_and_disconnect() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut h = Harness::start(listener.local_addr().unwrap().to_string(), policy());
+    let mut stream = h.accept(&listener).await;
+    let (tx, mut states) = mpsc::unbounded_channel();
+    let observer: ContextObserver = Box::new(move |label, ctx| {
+        tx.send((label, ctx.get::<usize>().copied())).unwrap();
+    });
+    h.context.write().await.insert(observer);
+    stream.write_all(&[6, 6]).await.unwrap();
+    for index in [1, 2] {
+        let state = timeout(WAIT, states.recv()).await.unwrap().unwrap();
+        assert_eq!(state, (LABEL, Some(index)));
+    }
+    h.tx.send(Echo::Drop).await.unwrap();
+    assert_eq!(h.end().await, DisconnectReason::Requested);
+    assert_eq!(
+        timeout(WAIT, states.recv()).await.unwrap(),
+        Some((LABEL, None))
+    );
     h.stop().await;
 }
 
