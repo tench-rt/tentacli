@@ -2,11 +2,11 @@
 
 Tentacli is a plugin-based framework for exploring network protocols. It connects directly to one or more servers as a client and shows only its own traffic.
 
-Inspect decoded fields alongside raw packet bytes in **WoW WotLK** or [**Ultima Online Classic**](src/plugins/uo/PROTOCOL.md#connecting-to-a-shard). The UO plugin requires a shard that accepts unencrypted connections.
+Inspect decoded fields alongside packet bytes in **WoW WotLK**, [**Ultima Online Classic**](src/plugins/uo/PROTOCOL.md#connecting-to-a-shard) or [**OpenArena**](src/plugins/openarena/PROTOCOL.md). UO requires an unencrypted connection. OpenArena joins as a spectator.
 
 ![Filtering packets by GUID and tracking an NPC in Tentacli's Object Viewer and Object Observer](https://github.com/user-attachments/assets/75445232-e7ce-4ebf-b109-a9a29fc2fffe)
 
-Press `O` to browse live objects, `Space` to pin one and `Tab` to follow its changes. On a GUID or serial, `F` pins the object and filters the log. `Esc` clears the filter.
+Press `O` to browse objects, `Space` to pin one and `Tab` to follow its changes. Use `X` to exclude an object, `Shift+X` for its type and `E` to restore exclusions. On a GUID, serial or entity ID, `F` filters the log and `Esc` clears it. In OpenArena, `A` switches between packets and match activity.
 
 On top of Tentacli, you can build automated clients that share a common context.  
 The context (`anymap2`) is shared across all plugins and connections, used to store protocol state and processing logic, and is available for both read and write access at runtime (`Arc<RwLock<CtxMap>>`).

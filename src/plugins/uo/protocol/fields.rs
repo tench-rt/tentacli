@@ -8,6 +8,7 @@ use std::mem;
 use std::ops::Range;
 
 use crate::client::MetadataValue;
+use crate::client::packet::PacketMetadata;
 
 #[derive(Clone, Copy)]
 pub(super) enum Text {
@@ -55,7 +56,7 @@ impl Text {
 }
 
 type Object = Map<String, Value>;
-type Inspection = (String, HashMap<String, MetadataValue>, Vec<Range<usize>>);
+type Inspection = (String, Vec<Range<usize>>, Vec<u8>);
 
 #[derive(Default)]
 pub(super) struct Fields<'a> {
@@ -65,6 +66,7 @@ pub(super) struct Fields<'a> {
     values: Object,
     path: String,
     offsets: HashMap<String, MetadataValue>,
+    bit_ranges: HashMap<String, Range<usize>>,
     secrets: Vec<Range<usize>>,
 }
 
@@ -113,7 +115,27 @@ impl<'a> Fields<'a> {
     }
 
     pub fn rest(&self) -> &'a [u8] {
-        &self.input.unwrap_or_default()[self.pos..]
+        // After an embedded zlib block, output holds the expanded prefix
+        // and input starts at the next header. pos stays in HEX coordinates.
+        match self.input {
+            Some(input) => &input[self.pos - self.output.len()..],
+            None => &[],
+        }
+    }
+
+    pub fn expand(
+        &mut self,
+        len: usize,
+        decode: impl FnOnce(&[u8]) -> Result<Vec<u8>>,
+    ) -> Result<Vec<u8>> {
+        let input = self.input.context("Expected a compressed UO block")?;
+        let header = &input[..self.pos - self.output.len()];
+        let bytes = decode(self.take(len)?)?;
+        self.input = Some(self.rest());
+        self.output.extend_from_slice(header);
+        self.output.extend_from_slice(&bytes);
+        self.pos = self.output.len();
+        Ok(bytes)
     }
 
     pub fn has(&self, key: &str) -> bool {
@@ -151,14 +173,24 @@ impl<'a> Fields<'a> {
         Ok(())
     }
 
-    pub fn record(&mut self, key: &str, offset: usize, value: impl Into<Value>) {
+    pub fn span(&mut self, key: &str, offset: usize, size: usize) {
         self.offsets.insert(
             format!("{}{key}", self.path),
-            MetadataValue {
-                offset,
-                size: self.pos - offset,
-            },
+            MetadataValue { offset, size },
         );
+    }
+
+    // Bit zero is the high bit of the first byte of a UO network field.
+    pub fn bits(&mut self, key: &str, offset: usize, bits: Range<usize>) {
+        let path = format!("{}{key}", self.path);
+        let range = offset * 8 + bits.start..offset * 8 + bits.end;
+        self.offsets
+            .insert(path.clone(), MetadataValue::from_bits(&range));
+        self.bit_ranges.insert(path, range);
+    }
+
+    pub fn record(&mut self, key: &str, offset: usize, value: impl Into<Value>) {
+        self.span(key, offset, self.pos - offset);
         self.values.insert(key.to_owned(), value.into());
     }
 
@@ -168,8 +200,13 @@ impl<'a> Fields<'a> {
 
     /// Decoded bits and symbolic names highlight the original field in HEX.
     pub fn derived_from(&mut self, key: &str, source: &str, value: impl Into<Value>) {
-        if let Some(span) = self.offsets.get(&format!("{}{source}", self.path)).cloned() {
-            self.offsets.insert(format!("{}{key}", self.path), span);
+        let source = format!("{}{source}", self.path);
+        if let Some(span) = self.offsets.get(&source).cloned() {
+            let path = format!("{}{key}", self.path);
+            if let Some(bits) = self.bit_ranges.get(&source).cloned() {
+                self.bit_ranges.insert(path.clone(), bits);
+            }
+            self.offsets.insert(path, span);
         }
         self.derived(key, value);
     }
@@ -338,10 +375,14 @@ impl<'a> Fields<'a> {
             self.values[key] = (direction | if running { 0x80 } else { 0 }).into();
         }
         let code = self.u8(key)?;
-        if self.reading() && code & 0x78 == 0 {
-            self.values[key] = DIRECTIONS[(code & 7) as usize].into();
-        }
         self.annotation("running", key, code & 0x80 != 0);
+        if self.reading() {
+            if code & 0x78 == 0 {
+                self.values[key] = DIRECTIONS[(code & 7) as usize].into();
+                self.bits(key, self.pos - 1, 5..8);
+            }
+            self.bits("running", self.pos - 1, 0..1);
+        }
         Ok(())
     }
 
@@ -384,15 +425,19 @@ impl<'a> Fields<'a> {
         Ok(self.output)
     }
 
-    pub fn finish(mut self) -> Result<Inspection> {
+    pub fn finish(mut self, metadata: &mut PacketMetadata) -> Result<Inspection> {
         if !self.rest().is_empty() {
             self.tail("trailing")?;
         }
-        Ok((
-            serde_json::to_string(&self.values)?,
-            self.offsets,
-            self.secrets,
-        ))
+        if !self.output.is_empty() {
+            self.output
+                .extend_from_slice(self.input.unwrap_or_default());
+        }
+        let json = serde_json::to_string(&self.values)?;
+        metadata.offsets_info = self.offsets;
+        metadata.bit_ranges = self.bit_ranges;
+        metadata.msb_first = !metadata.bit_ranges.is_empty();
+        Ok((json, self.secrets, self.output))
     }
 
     pub fn secret(&mut self, key: &str, len: usize) -> Result<()> {

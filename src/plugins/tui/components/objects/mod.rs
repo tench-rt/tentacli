@@ -1,10 +1,11 @@
 use async_event_emitter::AsyncEventEmitter;
-use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod exclusions;
 mod observer;
 mod render;
 #[cfg(test)]
@@ -14,10 +15,12 @@ use crate::client::prelude::*;
 use crate::client::{PluginLoader, SharedContext};
 use crate::events_runtime;
 use crate::plugins::tui::components::app::events::ClearFilter;
+use crate::plugins::tui::components::log_viewer::Link;
 use crate::plugins::tui::events::traits::{
     EventHandler, EventSystem, EventsRuntime, WithEventSystem,
 };
 use crate::plugins::tui::traits::Focusable;
+pub use exclusions::Exclusions;
 use observer::Pin;
 
 type Key = (ServerLabel, u64);
@@ -59,6 +62,7 @@ pub struct Objects {
     event_system: EventSystem,
     context: SharedContext,
     sources: BTreeMap<ServerLabel, ObjectSource>,
+    activity_sources: BTreeSet<ServerLabel>,
     opened: bool,
     observing: bool,
     dirty: bool,
@@ -70,6 +74,11 @@ pub struct Objects {
     search: String,
     searching: bool,
     pins: Vec<Pin>,
+    paused: Vec<Pin>,
+    exclusions: Arc<Exclusions>,
+    show_excluded: bool,
+    excluded_index: usize,
+    activity_count: usize,
     current: usize,
     filter: Option<Key>,
     focus_id: Option<Key>,
@@ -82,22 +91,46 @@ pub struct Objects {
 
 impl Objects {
     pub fn new(context: SharedContext) -> Self {
+        let mut activity_sources = BTreeSet::new();
         let sources = inventory::iter::<PluginLoader<dyn ProcessorPlugin>>
             .into_iter()
             .filter_map(|loader| {
                 let plugin = (loader.load)();
+                if plugin.activity_source().is_some() {
+                    activity_sources.insert(plugin.label());
+                }
                 Some((plugin.label(), plugin.object_source()?))
             })
             .collect();
         Self {
             context,
             sources,
+            activity_sources,
             ..Self::default()
         }
     }
 
     pub fn invalidate(&mut self) {
         self.dirty = true;
+    }
+
+    pub fn record(&mut self, label: ServerLabel, time: &str, event: &Activity) {
+        self.activity_count += 1;
+        let Some(event) = self.exclusions.visible_event(label, event) else {
+            return;
+        };
+        for pin in &mut self.pins {
+            if pin.key.0 == label && event.objects.contains(&pin.key.1) {
+                pin.record(time, event);
+            }
+        }
+    }
+
+    pub fn refilter_events(&mut self, links: &[Link]) {
+        let links = &links[..self.activity_count.min(links.len())];
+        for pin in &mut self.pins {
+            pin.refilter(links, &self.exclusions);
+        }
     }
 
     pub fn searching(&self) -> bool {
@@ -109,6 +142,9 @@ impl Objects {
     }
 
     pub fn selected(&self) -> Option<(ServerLabel, u64, ObjectSource)> {
+        if self.show_excluded {
+            return None;
+        }
         let (label, id) = if self.observing {
             self.pins.get(self.current)?.key
         } else {
@@ -119,6 +155,7 @@ impl Objects {
 
     pub fn close(&mut self) {
         self.opened = false;
+        self.show_excluded = false;
         self.searching = false;
     }
 
@@ -130,6 +167,7 @@ impl Objects {
         // when the table is on screen, at most ten times per second.
         if self.opened
             && !self.observing
+            && !self.show_excluded
             && self.dirty
             && self
                 .refreshed
@@ -160,7 +198,9 @@ impl Objects {
             .or_else(|| self.rows.get(self.selected).map(Row::key));
         let mut counts = BTreeMap::new();
         let query = self.search.to_lowercase();
-        rows.retain(|row| row.matches(&query));
+        rows.retain(|row| {
+            !self.exclusions.hides(row.key(), row.object.kind) && row.matches(&query)
+        });
         for row in &rows {
             *counts.entry(row.object.kind).or_default() += 1;
         }
@@ -214,7 +254,7 @@ impl Objects {
         if !fields && !self.history_area.contains(point) {
             return;
         }
-        if self.observing {
+        if self.observing && !self.show_excluded {
             self.pane = if fields { Pane::State } else { Pane::History };
         }
         if let Some(code) = code {
@@ -224,7 +264,12 @@ impl Objects {
 
     fn scroll(&mut self, code: KeyCode, step: usize) {
         let page = self.page.max(1);
-        let (index, last) = if self.observing {
+        let (index, last) = if self.show_excluded {
+            (
+                &mut self.excluded_index,
+                self.exclusions.len().saturating_sub(1),
+            )
+        } else if self.observing {
             let Some(pin) = self.pins.get_mut(self.current) else {
                 return;
             };
@@ -234,10 +279,8 @@ impl Objects {
                     pin.fields.len().saturating_sub(page),
                 )
             } else {
-                (
-                    &mut pin.history_scroll,
-                    pin.history.len().saturating_sub(page),
-                )
+                let last = pin.entries().len().saturating_sub(page);
+                (&mut pin.history_scroll, last)
             }
         } else {
             (&mut self.selected, self.rows.len().saturating_sub(1))
@@ -268,6 +311,9 @@ impl Objects {
     }
 
     async fn pin(&mut self, key: Key, temporary: bool) {
+        if self.paused.iter().any(|pin| pin.key == key) {
+            return;
+        }
         if let Some(index) = self.pins.iter().position(|pin| pin.key == key) {
             self.current = index;
         } else {
@@ -285,8 +331,20 @@ impl Objects {
                 .find(|row| row.key() == key)
                 .map(|row| (row.object.kind, row.object.name.clone()))
                 .unwrap_or(("Object", String::new()));
+            let pin = Pin::new(
+                key,
+                kind,
+                name,
+                state,
+                temporary,
+                self.activity_sources.contains(key.0),
+                self.activity_count,
+            );
+            if self.exclusions.hides(key, &pin.kind) {
+                return;
+            }
             self.current = self.pins.len();
-            self.pins.push(Pin::new(key, kind, name, state, temporary));
+            self.pins.push(pin);
             self.watch_pins(&mut ctx);
         }
         self.reset_scroll();
@@ -389,6 +447,10 @@ impl EventHandler<KeyEvent> for Objects {
             self.search_key(event.code);
             return Ok(vec![]);
         }
+        if self.show_excluded {
+            self.excluded_key(event.code).await?;
+            return Ok(vec![]);
+        }
         match event.code {
             KeyCode::Esc | KeyCode::Char('o' | 'O') => self.close(),
             KeyCode::Tab | KeyCode::BackTab => {
@@ -399,6 +461,23 @@ impl EventHandler<KeyEvent> for Objects {
             }
             KeyCode::Left | KeyCode::Right => self.switch(event.code == KeyCode::Right),
             KeyCode::Char(' ' | 'p' | 'P') => self.toggle_pin().await?,
+            KeyCode::Char('x' | 'X') => {
+                self.exclude(
+                    event.code == KeyCode::Char('X')
+                        || event.modifiers.contains(KeyModifiers::SHIFT),
+                )
+                .await?;
+            }
+            KeyCode::Char('e' | 'E') => self.show_excluded = true,
+            KeyCode::Char('h' | 'H') if self.observing => {
+                if self
+                    .pins
+                    .get_mut(self.current)
+                    .is_some_and(Pin::toggle_history)
+                {
+                    self.pane = Pane::History;
+                }
+            }
             KeyCode::Enter if self.observing => {
                 self.pane = if self.pane == Pane::State {
                     Pane::History

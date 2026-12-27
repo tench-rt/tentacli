@@ -7,6 +7,7 @@ use fixtures::hex;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
+use tentacli::client::Packet;
 use tentacli::client::PacketType::{self, Incoming, Outgoing};
 use tentacli::plugins::uo::{config::Config, opcodes::Opcode, protocol};
 
@@ -43,6 +44,36 @@ fn variable(opcode: u8, body: &[u8]) -> Vec<u8> {
     frame
 }
 
+fn check_bits(packet: &Packet, json: &Value) {
+    for (path, expected) in &packet.metadata.bit_ranges {
+        assert!(packet.metadata.msb_first);
+        let bits = packet
+            .field_bits(path)
+            .unwrap_or_else(|| panic!("Invalid range for {path}"));
+        assert_eq!(&bits, expected);
+        let field = json
+            .pointer(&format!("/{path}"))
+            .unwrap_or_else(|| panic!("Unknown path {path}"));
+        if !field.is_boolean() && !field.is_u64() {
+            continue;
+        }
+        assert!(bits.len() <= 64);
+        let raw = bits.fold(0_u64, |v, bit| {
+            v * 2 + u64::from((packet.content.body[bit / 8] >> (7 - bit % 8)) & 1)
+        });
+        if let Some(flag) = field.as_bool() {
+            assert_eq!(flag, raw != 0, "{path}");
+        } else if let Some(number) = field.as_u64() {
+            let value = if path == "graphic" && json.get("graphic_offset").is_some() {
+                (raw >> 8) + (raw & 255)
+            } else {
+                raw
+            };
+            assert_eq!(value, number, "{path}");
+        }
+    }
+}
+
 fn check_frame(
     config: &Config,
     direction: PacketType,
@@ -52,6 +83,7 @@ fn check_frame(
     let packet = protocol::decode(frame, direction, config)?;
     let opcode = frame[0];
     let json: Value = serde_json::from_str(&packet.content.json)?;
+    check_bits(&packet, &json);
     anyhow::ensure!(
         packet.metadata.packet_size == frame.len(),
         "wrong frame size"
@@ -427,6 +459,7 @@ fn uo_servuo_reference_frames() {
         let packet = protocol::decode(&frame, Incoming, &config)
             .unwrap_or_else(|e| panic!("{class}: {e:#}"));
         let json: Value = serde_json::from_str(&packet.content.json).unwrap();
+        check_bits(&packet, &json);
         assert_eq!(
             u8::try_from(&packet.metadata.opcode).unwrap(),
             frame[0],
@@ -439,8 +472,28 @@ fn uo_servuo_reference_frames() {
         assert_eq!(json.pointer(path), Some(&expected), "{class} {path}");
         assert!(json.get("trailing").is_none(), "{class}: unexpected bytes");
         assert_eq!(packet.metadata.packet_size, frame.len());
+        let bytes = |name: &str| {
+            let span = &packet.metadata.offsets_info[name];
+            &packet.content.body[span.offset..span.offset + span.size]
+        };
+        if class == "DisplayGumpPacked" {
+            assert!(packet.metadata.decompressed);
+            let layout = format!("{}\0", json["layout"].as_str().unwrap());
+            assert_eq!(bytes("layout"), layout.as_bytes());
+            let count = json["lines"].as_array().unwrap().len() as u32;
+            assert_eq!(bytes("line_count"), count.to_be_bytes());
+            if count > 0 {
+                assert_eq!(bytes("lines/0"), hex("041F04400438043204350442"));
+                assert_eq!(bytes("lines/1"), hex("0054006500730074"));
+            }
+        }
         if class == "DesignStateDetailed" {
+            assert!(packet.metadata.decompressed);
             assert_eq!(json["planes"][0]["tiles"][10], 0x791);
+            assert_eq!(bytes("planes/0/tiles/10"), [0x07, 0x91]);
+            assert_eq!(bytes("planes/1/plane"), [0x09]);
+            assert_eq!(bytes("planes/1/tiles/0/graphic"), [0x09, 0x99]);
+            assert_eq!(bytes("planes/1/tiles/0/z"), [3]);
         }
     }
 }
@@ -628,6 +681,24 @@ fn uo_versions_and_conditional_fields() {
 }
 
 #[test]
+fn uo_packed_fields_select_only_their_own_bits() {
+    let cfg = config();
+    for (direction, frame, start) in [
+        (Outgoing, hex("02 87 2A 12345678"), 0),
+        (Incoming, hex("77 00000001 *7 87 *4"), 88),
+    ] {
+        let packet = protocol::decode(&frame, direction, &cfg).unwrap();
+        assert_eq!(packet.field_bits("running"), Some(start..start + 1));
+        assert_eq!(packet.field_bits("direction"), Some(start + 5..start + 8));
+    }
+    let locks = variable(0xBF, &hex("0019 02 00000001 00 16"));
+    let packet = protocol::decode(&locks, Incoming, &cfg).unwrap();
+    assert_eq!(packet.field_bits("strength_lock"), Some(66..68));
+    assert_eq!(packet.field_bits("dexterity_lock"), Some(68..70));
+    assert_eq!(packet.field_bits("intelligence_lock"), Some(70..72));
+}
+
+#[test]
 fn uo_keyword_speech_and_redaction() {
     let cfg = config();
     for (keywords, packed) in [
@@ -645,6 +716,20 @@ fn uo_keyword_speech_and_redaction() {
         )
         .unwrap();
         assert_eq!(fields["keywords"], json!(keywords));
+        let packet =
+            protocol::decode(&variable(Opcode::UNICODE_SPEECH, &body), Outgoing, &cfg).unwrap();
+        assert_eq!(packet.field_bits("keyword_count"), Some(72..84));
+        assert_eq!(
+            packet.field_bits("keywords"),
+            (!keywords.is_empty()).then_some(84..84 + 12 * keywords.len())
+        );
+        for i in 0..keywords.len() {
+            let start = 9 * 8 + (i + 1) * 12;
+            assert_eq!(
+                packet.field_bits(&format!("keywords/{i}")),
+                Some(start..start + 12)
+            );
+        }
         assert_eq!(fields["text"], "Мир");
     }
     let body = hex("0000002A 54657374 *26 73616D706C65 *24");

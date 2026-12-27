@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
@@ -147,6 +148,19 @@ pub struct MetadataValue {
     pub offset: usize,
 }
 
+impl MetadataValue {
+    /// Smallest byte range covering the field, including shared boundary bytes.
+    pub fn from_bits(bits: &Range<usize>) -> Self {
+        let offset = bits.start / 8;
+        let size = if bits.is_empty() {
+            0
+        } else {
+            bits.end.div_ceil(8) - offset
+        };
+        Self { size, offset }
+    }
+}
+
 #[derive(Default, Debug)]
 pub struct MetadataContext {
     pub offset: usize,
@@ -159,6 +173,15 @@ pub struct PacketMetadata {
     pub packet_type: PacketType,
     pub opcode: PacketOpcode,
     pub offsets_info: HashMap<String, MetadataValue>,
+    /// Exact bit ranges in the displayed body, in stream order.
+    #[serde(default)]
+    pub bit_ranges: HashMap<String, Range<usize>>,
+    /// Packed fields start at the high bit of each byte in MSB-first streams.
+    #[serde(default)]
+    pub msb_first: bool,
+    /// Field offsets refer to the body after protocol decompression.
+    #[serde(default)]
+    pub decompressed: bool,
     pub packet_name: String,
     pub packet_size: usize,
 }
@@ -167,6 +190,9 @@ pub struct PacketMetadata {
 pub struct PacketContent {
     pub json: String,
     pub body: Vec<u8>,
+    /// Optional pre-encoded outgoing bytes. Only the send queue needs them.
+    #[serde(skip)]
+    pub encoded_body: Option<Box<[u8]>>,
 }
 
 #[derive(Default, Clone, Debug, Serialize, Deserialize)]
@@ -176,6 +202,47 @@ pub struct Packet {
 }
 
 impl Packet {
+    /// Keep offsets and JSON in the expanded body. Only the transport uses
+    /// the pre-encoded bytes, which are moved out before publishing the packet.
+    pub fn set_encoded_body(&mut self, encoded: Vec<u8>) {
+        self.metadata.packet_size = encoded.len();
+        self.metadata.decompressed = true;
+        self.content.encoded_body = Some(encoded.into_boxed_slice());
+    }
+
+    pub fn outgoing_body(&self) -> anyhow::Result<&[u8]> {
+        if !self.metadata.decompressed {
+            return Ok(&self.content.body);
+        }
+        self.content.encoded_body.as_deref().ok_or_else(|| {
+            anyhow::anyhow!("Missing encoded body for {}", self.metadata.packet_name)
+        })
+    }
+
+    pub fn take_for_send(&mut self) -> Self {
+        let encoded = self.content.encoded_body.take();
+        let mut outgoing = self.clone();
+        outgoing.content.encoded_body = encoded;
+        outgoing
+    }
+
+    /// Half-open bit range in the displayed body. Byte-oriented protocols
+    /// only need their existing offsets.
+    pub fn field_bits(&self, path: &str) -> Option<Range<usize>> {
+        let field = self.metadata.offsets_info.get(path)?;
+        let end = field.offset.checked_add(field.size)?;
+        if field.size == 0 || end > self.content.body.len() {
+            return None;
+        }
+        if let Some(bits) = self.metadata.bit_ranges.get(path) {
+            return (!bits.is_empty()
+                && bits.start / 8 == field.offset
+                && bits.end.div_ceil(8) == end)
+                .then(|| bits.clone());
+        }
+        Some(field.offset * 8..end * 8)
+    }
+
     pub fn set_opcode(&mut self, opcode: PacketOpcode) {
         self.metadata.opcode = opcode;
     }
@@ -186,6 +253,8 @@ impl Packet {
 
     pub fn set_offset_info(&mut self, offsets_info: HashMap<String, MetadataValue>) {
         self.metadata.offsets_info = offsets_info;
+        self.metadata.bit_ranges.clear();
+        self.metadata.msb_first = false;
     }
 
     pub fn set_packet_name(&mut self, packet_name: String) {
@@ -424,4 +493,9 @@ pub trait BytesRead: Send + Sync {
 
 pub trait Serializer: Send + Sync {
     fn serialize(&mut self, packet: &Packet, context: &CtxMap) -> anyhow::Result<Vec<u8>>;
+
+    /// Optional final datagram for UDP protocols that explicitly release a slot.
+    fn disconnect_datagram(&self, _context: &CtxMap) -> Option<Vec<u8>> {
+        None
+    }
 }

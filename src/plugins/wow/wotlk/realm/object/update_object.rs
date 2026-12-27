@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use binrw::{BinRead, BinWrite};
-use flate2::read::DeflateDecoder;
+use flate2::read::ZlibDecoder;
 use num_enum::{IntoPrimitive, TryFromPrimitive};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
@@ -44,11 +44,23 @@ impl PacketHandler for Handler {
         let mut output = vec![];
 
         if self.is_compressed {
+            // The little-endian length precedes a complete zlib stream.
+            // JSON offsets start at the first byte of the expanded update.
+            let Some((size, payload)) = packet.content.body.split_first_chunk::<4>() else {
+                anyhow::bail!("Missing uncompressed update size");
+            };
+            let size = u32::from_le_bytes(*size);
             let mut buffer = Vec::new();
-            let mut decoder = DeflateDecoder::new(&packet.content.body[6..]);
-            decoder.read_to_end(&mut buffer)?;
+            ZlibDecoder::new(payload)
+                .take(u64::from(size) + 1)
+                .read_to_end(&mut buffer)?;
+            anyhow::ensure!(
+                buffer.len() == size as usize,
+                "Wrong uncompressed update size"
+            );
 
             packet.content.body = buffer;
+            packet.metadata.decompressed = true;
         }
 
         let mut incoming = Incoming::unpack(packet)?;
@@ -69,7 +81,6 @@ impl PacketHandler for Handler {
             }
         }
 
-        packet.set_packet_size(packet.content.body.len());
         packet.set_offset_info(ExtractMetadata::extract_metadata(&incoming));
         packet.set_json(serialize_packet_json(&incoming)?);
 

@@ -10,6 +10,7 @@ mod sounds;
 mod tests;
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::Arc;
 
 use serde_json::{Map, Value};
@@ -130,12 +131,14 @@ impl Inspector {
         let mut row = View {
             fields: &mut fields,
             offsets: &mut packet.metadata.offsets_info,
+            bits: &mut packet.metadata.bit_ranges,
             prefix: String::new(),
             catalog: &self.catalog,
         };
         row.colors();
         labels::packet(&mut row, opcode);
         let changes = self.objects.observe(&mut row, opcode, config.game.version);
+        packet.metadata.msb_first = !packet.metadata.bit_ranges.is_empty();
         packet.content.json = serde_json::to_string(&fields)?;
 
         Ok(changes)
@@ -145,6 +148,7 @@ impl Inspector {
 struct View<'a> {
     fields: &'a mut Map<String, Value>,
     offsets: &'a mut HashMap<String, MetadataValue>,
+    bits: &'a mut HashMap<String, Range<usize>>,
     prefix: String,
     catalog: &'a Catalog,
 }
@@ -185,6 +189,9 @@ impl View<'_> {
                 .cloned()
         {
             let path = format!("{}{key}", self.prefix);
+            if let Some(bits) = self.bits.get(&format!("{}{source}", self.prefix)).cloned() {
+                self.bits.insert(path.clone(), bits);
+            }
             if let Some(items) = self.fields[key].as_array() {
                 for i in 0..items.len() {
                     self.offsets.insert(format!("{path}/{i}"), span.clone());
@@ -263,6 +270,7 @@ impl View<'_> {
                 visit(&mut View {
                     fields,
                     offsets: self.offsets,
+                    bits: self.bits,
                     prefix,
                     catalog: self.catalog,
                 });

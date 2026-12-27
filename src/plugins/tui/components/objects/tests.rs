@@ -194,6 +194,7 @@ async fn tabs_share_one_row_inside_the_frame_and_keep_the_pin_count_distinct() {
             ("Object Viewer", viewer),
             ("Object Observer", observer),
             ("1", PIN_FG),
+            ("Excluded", HEADER_BG),
         ] {
             let (prefix, _) = lines[1].split_once(text).unwrap();
             assert_eq!(frame.buffer[(prefix.chars().count() as u16, 1)].bg, color);
@@ -203,6 +204,45 @@ async fn tabs_share_one_row_inside_the_frame_and_keep_the_pin_count_distinct() {
     let compact = draw(&mut objects, 60, 12);
     assert!(compact.contains("Object Viewer") && compact.contains("Object Observer"));
     assert!(compact.contains("Keeper"));
+}
+
+#[tokio::test]
+async fn observer_highlights_the_current_type_and_name_and_warns_only_for_active_exclusions() {
+    use crate::plugins::tui::theme::{EXCLUDED_BG, EXCLUDED_FG, HEADER_FG, PANEL_BG, object_style};
+
+    let mut objects = browser();
+    let mut terminal = Terminal::new(TestBackend::new(125, 18)).unwrap();
+    let mut colors = |objects: &mut Objects, line: usize, text: &str| {
+        let frame = terminal
+            .draw(|frame| objects.render(frame, frame.area()))
+            .unwrap();
+        let row = frame.buffer.content.chunks(125).nth(line).unwrap();
+        let line = row.iter().map(|cell| cell.symbol()).collect::<String>();
+        let (prefix, _) = line.split_once(text).unwrap();
+        let cell = &row[prefix.chars().count()];
+        (cell.fg, cell.bg)
+    };
+    key(&mut objects, KeyCode::Char(' ')).await;
+    key(&mut objects, KeyCode::Down).await;
+    key(&mut objects, KeyCode::Char('x')).await;
+    assert_eq!(
+        colors(&mut objects, 1, "Excluded"),
+        (EXCLUDED_FG, EXCLUDED_BG)
+    );
+    key(&mut objects, KeyCode::Tab).await;
+    assert_eq!(
+        colors(&mut objects, 1, "Excluded"),
+        (EXCLUDED_FG, EXCLUDED_BG)
+    );
+    assert_eq!(
+        colors(&mut objects, 2, "NPC"),
+        (PANEL_BG, object_style("NPC", true).bg.unwrap())
+    );
+    assert_eq!(colors(&mut objects, 2, "Keeper"), (PANEL_BG, HEADER_FG));
+    key(&mut objects, KeyCode::Char('e')).await;
+    assert_eq!(colors(&mut objects, 1, "Excluded"), (PANEL_BG, EXCLUDED_FG));
+    key(&mut objects, KeyCode::Enter).await;
+    assert_eq!(colors(&mut objects, 1, "Excluded").0, HEADER_FG);
 }
 
 #[tokio::test]
@@ -433,4 +473,139 @@ async fn equal_ids_on_different_connections_do_not_share_pins() {
     assert!(!objects.pins[0].visible);
     assert!(objects.pins[1].visible);
     assert_eq!(objects.pins[1].history.len(), 1);
+}
+
+#[tokio::test]
+async fn event_history_is_bounded_independently_of_raw_changes_and_keeps_its_anchor() {
+    let mut objects = browser();
+    objects.activity_sources.insert("game");
+    key(&mut objects, KeyCode::Enter).await;
+    objects.tick();
+    let mut event = Activity {
+        kind: "PICKUP",
+        transition: crate::client::ActivityTransition::Other,
+        text: String::new(),
+        path: "item".into(),
+        details: &[],
+        objects: vec![11],
+        object_types: &["NPC"],
+        fallback: None,
+    };
+    for n in 0..300 {
+        event.text = format!("Key {n}");
+        objects.record("game", "12:00:00", &event);
+        update(&objects, |world| {
+            world.get_mut(&11).unwrap()["x"] = (n + 2).into()
+        });
+        objects.tick();
+    }
+    assert_eq!(objects.pins[0].entries().len(), 256);
+    assert_eq!(objects.pins[0].history.len(), 256);
+    assert_eq!(objects.pins[0].entries()[255].text, "Key 44");
+    draw(&mut objects, 150, 21);
+    key(&mut objects, KeyCode::Down).await;
+    let pin = &objects.pins[0];
+    assert_eq!(pin.history_scroll, 1);
+    objects.record("other", "12:00:01", &event);
+    update(&objects, |world| {
+        world.get_mut(&11).unwrap()["x"] = 310.into()
+    });
+    objects.tick();
+    assert_eq!(objects.pins[0].history_scroll, 1);
+    objects.record("game", "12:00:02", &event);
+    let pin = &objects.pins[0];
+    assert_eq!(pin.history_scroll, 2);
+    assert_eq!(pin.entries()[2].text, "Key 298");
+    key(&mut objects, KeyCode::Char('H')).await;
+    assert_eq!(objects.pins[0].entries()[0].path, "x");
+    assert_eq!(objects.pins[0].history_scroll, 0);
+    key(&mut objects, KeyCode::Char('h')).await;
+    assert_eq!(objects.pins[0].entries()[0].action, "PICKUP");
+}
+
+#[tokio::test]
+async fn exclude_pauses_the_pin_and_restores_it_even_after_the_object_leaves() {
+    let mut objects = browser();
+    key(&mut objects, KeyCode::Enter).await;
+    key(&mut objects, KeyCode::Char('x')).await;
+    assert!(objects.pins.is_empty());
+    assert_eq!(objects.paused[0].name, "Keeper");
+    assert!(
+        objects
+            .context
+            .read()
+            .await
+            .get::<ContextObserver>()
+            .is_none()
+    );
+    assert!(draw(&mut objects, 114, 16).contains("Pins paused"));
+    update(&objects, |world| {
+        world.remove(&11);
+    });
+    key(&mut objects, KeyCode::Char('e')).await;
+    let screen = draw(&mut objects, 114, 16);
+    for label in ["Excluded", "Keeper", "0x0000000B", "NPC", "Restore", "game"] {
+        assert!(screen.contains(label), "{screen}");
+    }
+    assert!(objects.selected().is_none());
+    key(&mut objects, KeyCode::Enter).await;
+    assert!(objects.observing && !objects.show_excluded);
+    assert_eq!(objects.pins[0].key, ("game", 11));
+    assert!(!objects.pins[0].visible);
+    assert!(
+        objects
+            .context
+            .read()
+            .await
+            .get::<ContextObserver>()
+            .is_some()
+    );
+    update(&objects, |world| {
+        world.insert(11, json!({"name":"Keeper", "x": 2}));
+    });
+    objects.tick();
+    assert_eq!(objects.pins[0].history[0].action, "Returned");
+}
+
+#[tokio::test]
+async fn excluding_a_type_covers_later_arrivals_and_preserves_individual_rules() {
+    let mut objects = browser();
+    key(&mut objects, KeyCode::Char('x')).await;
+    assert_eq!(objects.rows[0].object.name, "Silver key");
+    update(&objects, |world| {
+        world.insert(33, json!({"name":"Guard"}));
+    });
+    objects.refresh();
+    key(&mut objects, KeyCode::End).await;
+    key(&mut objects, KeyCode::Char('X')).await;
+    assert_eq!(objects.exclusions.len(), 2);
+    assert!(!objects.exclusions.hides(("other", 11), "NPC"));
+    update(&objects, |world| {
+        world.insert(44, json!({"name":"New guard"}));
+    });
+    objects.refresh();
+    assert_eq!(objects.rows.len(), 1);
+    assert_eq!(objects.kinds, [("Item", 1)]);
+    key(&mut objects, KeyCode::Char('e')).await;
+    let screen = draw(&mut objects, 115, 16);
+    assert!(screen.contains("All IDs") && screen.contains("Keeper"));
+    key(&mut objects, KeyCode::Enter).await;
+    assert!(objects.show_excluded);
+    assert_eq!(objects.rows.len(), 3);
+    assert!(objects.rows.iter().all(|row| row.object.id != 11));
+    key(&mut objects, KeyCode::Char('c')).await;
+    assert!(objects.exclusions.is_empty() && !objects.show_excluded);
+    assert_eq!(objects.rows.len(), 4);
+    for ch in "/exX".chars() {
+        key(&mut objects, KeyCode::Char(ch)).await;
+    }
+    assert_eq!(objects.search, "exX");
+    assert!(objects.exclusions.is_empty() && !objects.show_excluded);
+}
+
+#[cfg(feature = "openarena")]
+impl Objects {
+    pub fn test_source(&mut self, label: ServerLabel, source: ObjectSource) {
+        self.sources.insert(label, source);
+    }
 }

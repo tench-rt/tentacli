@@ -1,7 +1,9 @@
 use super::*;
+#[cfg(all(feature = "openarena", not(any(feature = "uo", feature = "wow-wotlk"))))]
+use crate::plugins::openarena as game;
 #[cfg(feature = "uo")]
 use crate::plugins::uo::game;
-#[cfg(not(feature = "uo"))]
+#[cfg(all(not(feature = "uo"), feature = "wow-wotlk"))]
 use crate::plugins::wow::wotlk::realm as game;
 use crossterm::event::KeyModifiers;
 use ratatui::Terminal;
@@ -9,6 +11,19 @@ use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::style::Color;
 use serde_json::{Value, json};
+
+#[cfg(feature = "openarena")]
+mod activity;
+
+fn id_field() -> &'static str {
+    if cfg!(feature = "uo") {
+        "serial"
+    } else if cfg!(feature = "wow-wotlk") {
+        "guid"
+    } else {
+        "entity_id"
+    }
+}
 
 async fn app() -> App {
     let mut app = App::new("TENTACLI");
@@ -84,6 +99,61 @@ fn highlighted(app: &mut App, color: Color) -> String {
         .collect()
 }
 
+#[tokio::test]
+async fn packet_navigation_crosses_nested_edges_and_home_end_stay_in_the_packet() {
+    let mut app = app().await;
+    let mut packet = Packet::default();
+    packet.set_packet_name("NESTED".into());
+    packet.set_json(
+        json!({
+            "first": 101,
+            "rows": [{"text": "wrap ".repeat(350), "value": 202}],
+            "last": 303,
+        })
+        .to_string(),
+    );
+    let mut body = vec![0x11; 1024];
+    body[1023] = 0xff;
+    packet.set_body(body);
+    for (field, offset) in [("first", 0), ("rows/0/value", 555), ("last", 1023)] {
+        packet
+            .metadata
+            .offsets_info
+            .insert(field.into(), MetadataValue { offset, size: 1 });
+    }
+    add_packet(&mut app, game::PLUGIN_LABEL, packet).await;
+    add(&mut app, game::PLUGIN_LABEL, "NEXT", json!({"other": 1})).await;
+    for code in [
+        KeyCode::Home,
+        KeyCode::Right,
+        KeyCode::Down,
+        KeyCode::Right,
+        KeyCode::Right,
+        KeyCode::Down,
+    ] {
+        input(&mut app, code).await;
+    }
+    let middle = draw(&mut app, 200, 21);
+    assert!(middle.contains(" rows/0/value ") && middle.contains("\"value\": 202"));
+    input(&mut app, KeyCode::Down).await;
+    let bottom = draw(&mut app, 200, 21);
+    assert!(bottom.contains(" last ") && bottom.contains("\"last\": 303"));
+    assert!(bottom.contains("03f0:") && bottom.contains("11 ff"));
+    for code in [KeyCode::Up, KeyCode::Right, KeyCode::Right, KeyCode::Home] {
+        input(&mut app, code).await;
+    }
+    let first = draw(&mut app, 200, 21);
+    assert!(first.contains(" first ") && first.contains("\"first\": 101"));
+    assert!(first.contains("0000:") && first.lines().nth(2).unwrap().contains('{'));
+    input(&mut app, KeyCode::End).await;
+    let last = draw(&mut app, 200, 21);
+    assert!(last.contains(" last ") && last.contains("03f0:"));
+    assert_eq!(app.log_viewer.selected(), Some(0));
+    input(&mut app, KeyCode::Left).await;
+    input(&mut app, KeyCode::End).await;
+    assert_eq!(app.log_viewer.selected(), Some(1));
+}
+
 #[cfg(feature = "uo")]
 #[tokio::test]
 async fn serial_hex_must_identify_the_same_object_as_the_numeric_field() {
@@ -112,6 +182,31 @@ async fn serial_hex_must_identify_the_same_object_as_the_numeric_field() {
     input(&mut app, KeyCode::Char('c')).await;
     assert_eq!(app.log_viewer.filter_target(), None);
     assert!(draw(&mut app, 160, 28).contains("0 pinned"));
+}
+
+#[cfg(feature = "uo")]
+#[tokio::test]
+async fn uo_direction_and_running_use_opposite_ends_of_the_same_byte() {
+    use crate::plugins::tui::theme::PIN_FG;
+    use crate::plugins::uo::{config::Config, opcodes::Opcode, protocol};
+
+    let cfg: Config = toml::from_str(include_str!("../../../uo/connection.toml")).unwrap();
+    let packet = protocol::decode(
+        &[Opcode::MOVE_REQUEST, 0x87, 42, 0, 0, 0, 0],
+        PacketType::Outgoing,
+        &cfg,
+    )
+    .unwrap();
+    let mut app = app().await;
+    add_packet(&mut app, game::PLUGIN_LABEL, packet).await;
+    input(&mut app, KeyCode::Right).await;
+    let direction = draw(&mut app, 200, 21);
+    assert!(direction.contains(" direction ") && direction.contains("Extracted 07"));
+    assert_eq!(highlighted(&mut app, PIN_FG), "111");
+    input(&mut app, KeyCode::Down).await;
+    let running = draw(&mut app, 200, 21);
+    assert!(running.contains(" running ") && running.contains("Extracted 01"));
+    assert_eq!(highlighted(&mut app, PIN_FG), "1");
 }
 
 #[cfg(feature = "uo")]
@@ -160,11 +255,7 @@ async fn filtered_query_highlights_only_the_matching_record_and_wire_bytes() {
 async fn unpinning_a_filtered_object_restores_the_log_even_if_it_left_view() {
     let mut app = app().await;
     let label = game::PLUGIN_LABEL;
-    let field = if cfg!(feature = "uo") {
-        "serial"
-    } else {
-        "guid"
-    };
+    let field = id_field();
     add(&mut app, label, "OTHER", json!({field:9})).await;
     add(&mut app, label, "REMOVE", json!({field:10})).await;
     for code in [
@@ -190,11 +281,7 @@ async fn unpinning_a_filtered_object_restores_the_log_even_if_it_left_view() {
 async fn large_packet_batch_selects_the_last_packet_without_blocking() {
     let mut app = app().await;
     let label = game::PLUGIN_LABEL;
-    let field = if cfg!(feature = "uo") {
-        "serial"
-    } else {
-        "guid"
-    };
+    let field = id_field();
     let items = (1..=128)
         .map(|serial| {
             let mut packet = Packet::default();
@@ -240,7 +327,10 @@ async fn filtered_player_update_keeps_the_cursor_visible_in_json_and_hex() {
     );
     encoder.write_all(&body).unwrap();
     let mut packet = Packet::default();
-    packet.set_body(encoder.finish().unwrap());
+    let encoded = encoder.finish().unwrap();
+    let wire_size = encoded.len() + 4;
+    packet.set_packet_size(wire_size);
+    packet.set_body(encoded.clone());
     let opcode = Opcode::SMSG_COMPRESSED_UPDATE_OBJECT;
     packet.set_opcode(opcode.into());
     let mut handler = ObjectProcessor
@@ -252,6 +342,20 @@ async fn filtered_player_update_keeps_the_cursor_visible_in_json_and_hex() {
         .await
         .unwrap();
     assert_eq!(packet.content.body, body);
+    assert_eq!(packet.metadata.packet_size, wire_size);
+    assert!(packet.metadata.decompressed);
+    for mut broken in [encoded[..3].to_vec(), encoded] {
+        broken[0] ^= 1;
+        let mut bad = Packet::default();
+        bad.set_body(broken);
+        assert!(
+            handler
+                .handle(&mut bad, SharedContext::default())
+                .await
+                .is_err()
+        );
+        assert!(!bad.metadata.decompressed && bad.metadata.offsets_info.is_empty());
+    }
     let offsets = &packet.metadata.offsets_info;
     let flags = &offsets["blocks/0/update_data/player_fields/Flags"];
     assert_eq!((flags.offset, flags.size), (0xB1, 4));
@@ -259,6 +363,7 @@ async fn filtered_player_update_keeps_the_cursor_visible_in_json_and_hex() {
     assert_eq!((update.offset, update.size), (8, body.len() - 8));
     let mut app = app().await;
     add_packet(&mut app, PLUGIN_LABEL, packet).await;
+    assert!(draw(&mut app, 200, 21).contains("DECOMPRESSED"));
     let guid = [
         KeyCode::Right,
         KeyCode::Down,

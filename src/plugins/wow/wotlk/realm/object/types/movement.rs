@@ -294,21 +294,27 @@ impl SplineInfo {
 
 impl CalculateMetadata for SplineFacing {
     fn calculate<'a>(&self, ctx: &'a mut MetadataContext) -> &'a mut MetadataContext {
-        let size = match self {
-            SplineFacing::Angle(_) => size_of::<f32>(),
-            SplineFacing::Target(_) => size_of::<u64>(),
-            SplineFacing::Point(_) => size_of::<Point3D>(),
-        };
-
-        ctx.metadata.insert(
-            ctx.current_key.clone(),
-            MetadataValue {
-                size,
-                offset: ctx.offset,
-            },
-        );
-
-        ctx.offset += size;
+        // The variant is selected by the spline flags and has no separate tag.
+        let offset = ctx.offset;
+        let parent = ctx.current_key.len();
+        match self {
+            Self::Angle(angle) => {
+                ctx.current_key.push_str("/Angle");
+                angle.calculate(ctx);
+            }
+            Self::Target(target) => {
+                ctx.current_key.push_str("/Target");
+                target.calculate(ctx);
+            }
+            Self::Point(point) => {
+                ctx.current_key.push_str("/Point");
+                point.calculate(ctx);
+            }
+        }
+        ctx.current_key.truncate(parent);
+        let size = ctx.offset - offset;
+        ctx.metadata
+            .insert(ctx.current_key.clone(), MetadataValue { offset, size });
         ctx
     }
 }
@@ -535,5 +541,68 @@ bitflags! {
 impl Default for ObjectUpdateFlags {
     fn default() -> Self {
         Self::NONE
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spline_facing_fields_match_their_serialized_coordinates() {
+        let point = Point3D {
+            x: 1.0,
+            y: 2.0,
+            z: 3.0,
+        };
+        for (spline_flags, facing, key, size) in [
+            (
+                SplineFlags::FINAL_ANGLE,
+                SplineFacing::Angle(0.5),
+                "Angle",
+                4,
+            ),
+            (
+                SplineFlags::FINAL_TARGET,
+                SplineFacing::Target(123),
+                "Target",
+                8,
+            ),
+            (
+                SplineFlags::FINAL_POINT,
+                SplineFacing::Point(point),
+                "Point",
+                12,
+            ),
+        ] {
+            let spline = SplineInfo {
+                spline_flags,
+                facing: Some(facing),
+                ..Default::default()
+            };
+            let json = serde_json::to_value(&spline).unwrap();
+            let mut wire = std::io::Cursor::new(Vec::new());
+            spline.write_le(&mut wire).unwrap();
+            let mut ctx = MetadataContext::default();
+            spline.calculate(&mut ctx);
+            assert_eq!(ctx.offset, wire.get_ref().len());
+            assert_eq!(ctx.metadata["facing"].size, size);
+            assert_eq!(ctx.metadata["time_passed"].offset, 4 + size);
+            for path in ctx.metadata.keys() {
+                assert!(json.pointer(&format!("/{path}")).is_some(), "{path}");
+            }
+            if key == "Point" {
+                for (axis, coordinate) in [("x", point.x), ("y", point.y), ("z", point.z)] {
+                    let span = &ctx.metadata[&format!("facing/Point/{axis}")];
+                    assert_eq!(
+                        wire.get_ref()[span.offset..span.offset + span.size],
+                        coordinate.to_le_bytes()
+                    );
+                }
+            } else {
+                let span = &ctx.metadata[&format!("facing/{key}")];
+                assert_eq!((span.offset, span.size), (4, size));
+            }
+        }
     }
 }

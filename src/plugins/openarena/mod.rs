@@ -1,0 +1,144 @@
+//! OpenArena spectator over UDP.
+
+mod activity;
+pub mod config;
+mod connection;
+mod decode;
+mod delta;
+mod follow;
+mod huffman;
+mod items;
+mod labels;
+mod map;
+mod message;
+mod network;
+pub mod opcodes;
+mod player;
+mod pure;
+mod session;
+mod snapshot;
+#[cfg(test)]
+mod tests;
+mod world;
+
+use async_trait::async_trait;
+use std::sync::{Arc, OnceLock};
+use tokio::sync::{RwLock, mpsc::Sender};
+use tokio_util::sync::CancellationToken;
+
+use crate::client::prelude::*;
+use config::{Config, Reconnect};
+use network::{PacketReader, PacketSerializer};
+use session::{Phase, Session};
+
+pub const PLUGIN_LABEL: &str = "openarena";
+
+#[derive(Default)]
+pub struct OpenArenaPlugin {
+    config: OnceLock<Arc<Config>>,
+}
+
+impl OpenArenaPlugin {
+    pub fn new(config: Config) -> anyhow::Result<Self> {
+        config.validate()?;
+        Ok(Self {
+            config: OnceLock::from(Arc::new(config)),
+        })
+    }
+
+    fn config(&self) -> anyhow::Result<&Arc<Config>> {
+        if let Some(config) = self.config.get() {
+            return Ok(config);
+        }
+        let config = Config::load()?;
+        Ok(self.config.get_or_init(|| Arc::new(config)))
+    }
+}
+
+#[async_trait]
+impl NetworkPlugin for OpenArenaPlugin {
+    fn label(&self) -> ServerLabel {
+        PLUGIN_LABEL
+    }
+
+    fn protocol(&self) -> Protocol {
+        Protocol::UDP
+    }
+
+    fn remote_addr(&self) -> anyhow::Result<Option<String>> {
+        Ok(Some(self.config()?.connection.host.clone()))
+    }
+
+    fn reconnect_policy(&self) -> ReconnectPolicy {
+        self.config()
+            .map(|cfg| cfg.reconnect.policy())
+            .unwrap_or_else(|_| Reconnect::default().policy())
+    }
+
+    async fn on_connect(
+        &self,
+        _: Sender<Vec<Packet>>,
+        _: async_broadcast::Sender<OrderedOutput>,
+        _: &CancellationToken,
+        context: Arc<RwLock<CtxMap>>,
+    ) -> anyhow::Result<()> {
+        context
+            .write()
+            .await
+            .insert(Session::new(self.config()?.clone()));
+        Ok(())
+    }
+
+    fn on_disconnect(&self, _: &DisconnectReason, ctx: &mut CtxMap) {
+        ctx.remove::<Session>();
+    }
+
+    fn get_builders(&self) -> Vec<Box<dyn OutputBuilder>> {
+        vec![Box::new(connection::Builder)]
+    }
+
+    fn get_reader(&self) -> Box<dyn BytesRead> {
+        Box::new(PacketReader::default())
+    }
+
+    fn get_serializer(&self) -> Box<dyn Serializer> {
+        Box::new(PacketSerializer)
+    }
+}
+
+#[derive(Default)]
+pub struct Processors;
+
+impl ProcessorPlugin for Processors {
+    fn label(&self) -> ServerLabel {
+        PLUGIN_LABEL
+    }
+
+    fn object_source(&self) -> Option<ObjectSource> {
+        Some(world::source())
+    }
+
+    fn activity_source(&self) -> Option<ActivitySource> {
+        Some(activity::collect)
+    }
+
+    fn get_processors(&self) -> Vec<Box<dyn Processor>> {
+        vec![Box::new(ServerProcessor)]
+    }
+}
+
+struct ServerProcessor;
+
+impl Processor for ServerProcessor {
+    fn get_handlers(
+        &mut self,
+        opcode: &PacketOpcode,
+        _: &CtxMap,
+    ) -> anyhow::Result<Vec<Box<dyn PacketHandler>>> {
+        Ok(match opcode {
+            PacketOpcode::Text(_) => vec![Box::new(connection::Handler)],
+            PacketOpcode::None => vec![Box::new(message::Handler)],
+            _ => vec![],
+        })
+    }
+}

@@ -126,7 +126,8 @@ impl Serializer for PacketSerializer {
             _ => anyhow::bail!("Wrong opcode type !"),
         };
 
-        let size = (4 + packet.content.body.len()) as u16;
+        let body = packet.outgoing_body()?;
+        let size = (4 + body.len()) as u16;
 
         let mut buffer = Vec::with_capacity(2 + size as usize);
         buffer.extend_from_slice(&size.to_be_bytes());
@@ -136,7 +137,7 @@ impl Serializer for PacketSerializer {
             encryptor.encrypt(&mut buffer);
         }
 
-        buffer.extend_from_slice(&packet.content.body);
+        buffer.extend_from_slice(body);
 
         if self.encryptor.is_none()
             && let Some(secret) = context.get::<Secret>()

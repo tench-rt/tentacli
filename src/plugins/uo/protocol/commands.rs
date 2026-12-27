@@ -240,11 +240,17 @@ fn stats(f: &mut Fields) -> Result<()> {
         0 => layout!(f, bonded: boolean),
         2 | 5 => {
             f.u8("update")?;
+            let start = f.position();
             let locks = f.u8("locks")?;
             if locks != 0xFF {
-                f.derived_from("strength_lock", "locks", (locks >> 4) & 3);
-                f.derived_from("dexterity_lock", "locks", (locks >> 2) & 3);
-                f.derived_from("intelligence_lock", "locks", locks & 3);
+                for (key, shift) in [
+                    ("strength_lock", 4),
+                    ("dexterity_lock", 2),
+                    ("intelligence_lock", 0),
+                ] {
+                    f.derived(key, (locks >> shift) & 3);
+                    f.bits(key, start, 6 - shift..8 - shift);
+                }
             }
             if version == 5 && f.has("status") {
                 layout!(f, status: u8, animation: u16, frame: u16);

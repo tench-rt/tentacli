@@ -43,6 +43,19 @@ struct Outgoing {
     addons: Vec<u8>,
 }
 
+impl Outgoing {
+    fn pack_session(&self) -> anyhow::Result<Packet> {
+        let mut packet = self.pack()?;
+        // Only the final addon list uses zlib. The size before it is the
+        // uncompressed length in bytes, even on the wire.
+        let prefix = packet.content.body.len() - self.addons.len();
+        let mut wire = packet.content.body[..prefix].to_vec();
+        wire.extend(compress(&self.addons)?);
+        packet.set_encoded_body(wire);
+        Ok(packet)
+    }
+}
+
 pub struct Handler;
 
 #[async_trait]
@@ -103,9 +116,9 @@ impl PacketHandler for Handler {
                     unknown4: 0,
                     digest: digest.try_into().unwrap(),
                     addons_count: addon_info.len() as u32,
-                    addons: compress(&addon_info)?,
+                    addons: addon_info,
                 }
-                .pack()?,
+                .pack_session()?,
             ]),
             HandlerOutput::Messages(vec![Message {
                 msg_type: MsgType::Success,
@@ -180,4 +193,43 @@ pub struct AddonsConfig {
 
 fn default_addons_timestamp() -> u32 {
     1636457673
+}
+
+#[test]
+fn auth_session_displays_addons_but_sends_the_zlib_block() -> anyhow::Result<()> {
+    use crate::plugins::wow::wotlk::realm::network::PacketSerializer;
+
+    let mut session = Outgoing {
+        build: 12340,
+        unknown: 0,
+        account: "TEST".to_string().into(),
+        unknown2: 0,
+        client_seed: [0; SEED_SIZE],
+        unknown3: 0,
+        server_id: 1,
+        unknown4: 0,
+        digest: [0; 20],
+        addons_count: 8,
+        addons: AddonInfo::build_addon_info(&[], 123)?,
+    };
+    let mut packet = session.pack_session()?;
+    for (i, &byte) in session.addons.iter().enumerate() {
+        let span = &packet.metadata.offsets_info[&format!("addons/{i}")];
+        assert_eq!(
+            &packet.content.body[span.offset..span.offset + span.size],
+            &[byte]
+        );
+    }
+    let json: serde_json::Value = serde_json::from_str(&packet.content.json)?;
+    assert_eq!(json["addons"], serde_json::json!(session.addons));
+    let outgoing = packet.take_for_send();
+    assert!(packet.metadata.decompressed && packet.content.encoded_body.is_none());
+    session.addons = compress(&session.addons)?;
+    let ctx = CtxMap::new();
+    let mut serializer = PacketSerializer::default();
+    assert_eq!(
+        serializer.serialize(&outgoing, &ctx)?,
+        serializer.serialize(&session.pack()?, &ctx)?
+    );
+    Ok(())
 }

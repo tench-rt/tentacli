@@ -121,6 +121,13 @@ fn direction(row: &mut View) {
     {
         row.add("direction", "running", value & 0x80 != 0);
         row.fields["direction"] = DIRECTIONS[(value & 7) as usize].into();
+        let path = format!("{}direction", row.prefix);
+        if let Some(span) = row.offsets.get(&path) {
+            let start = span.offset * 8;
+            row.bits.insert(path, start + 5..start + 8);
+            row.bits
+                .insert(format!("{}running", row.prefix), start..start + 1);
+        }
     }
 }
 

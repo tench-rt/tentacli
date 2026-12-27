@@ -1,4 +1,14 @@
+use crate::client::ActivityTransition;
 use ratatui::style::{Color, Style, Stylize};
+
+pub fn activity_color(transition: ActivityTransition) -> Color {
+    match transition {
+        ActivityTransition::Appeared => Color::Rgb(156, 228, 123),
+        ActivityTransition::LeftView => Color::Rgb(255, 191, 105),
+        ActivityTransition::Destroyed => Color::Rgb(255, 115, 132),
+        ActivityTransition::Other => PIN_FG,
+    }
+}
 
 pub const TITLE_FG: Color = Color::Rgb(255, 160, 40);
 pub const TITLE_BG: Color = Color::Rgb(50, 25, 0);
@@ -29,12 +39,22 @@ pub const DIVIDER: Color = Color::Rgb(78, 101, 129);
 pub const SELECTED_BG: Color = Color::Rgb(36, 76, 126);
 pub const FOCUS_BG: Color = Color::Rgb(133, 201, 255);
 pub const PIN_FG: Color = Color::Rgb(87, 232, 214);
+pub const EXCLUDED_FG: Color = Color::Rgb(255, 131, 102);
+pub const EXCLUDED_BG: Color = Color::Rgb(68, 28, 28);
 pub const MATCH_BG: Color = Color::Rgb(255, 202, 83);
 pub const MATCH_FG: Color = Color::Rgb(35, 25, 4);
 pub const RECORD_BG: Color = Color::Rgb(68, 48, 14);
 
 pub fn match_style() -> Style {
     Style::new().fg(MATCH_FG).bg(MATCH_BG).bold()
+}
+
+pub fn excluded_style(highlight: bool) -> Style {
+    if highlight {
+        Style::new().fg(PANEL_BG).bg(EXCLUDED_FG).bold()
+    } else {
+        Style::new().fg(EXCLUDED_FG).bg(EXCLUDED_BG).bold()
+    }
 }
 
 pub fn focus_style() -> Style {
@@ -45,13 +65,14 @@ pub fn focus_style() -> Style {
 pub fn object_style(kind: &str, selected: bool) -> Style {
     let (r, g, b) = match kind {
         "Human" | "Player" => (128, 200, 255),
-        "Animal" | "Pet" => (159, 228, 123),
+        "Animal" | "Pet" | "Team" => (159, 228, 123),
         "Item" => (215, 173, 255),
-        "Mobile" | "NPC" => (255, 175, 125),
-        "Multi" | "GameObject" => (115, 218, 234),
-        "Damageable" | "DynamicObject" => (244, 154, 216),
+        "Mobile" | "NPC" | "Speaker" => (255, 175, 125),
+        "Multi" | "GameObject" | "Mover" => (115, 218, 234),
+        "Damageable" | "DynamicObject" | "Portal" => (244, 154, 216),
         "Monster" | "Corpse" => (255, 135, 148),
-        "Container" => (239, 209, 137),
+        "Missile" => (255, 165, 92),
+        "Container" | "Event" => (239, 209, 137),
         _ => (194, 206, 226),
     };
     if selected {

@@ -38,7 +38,10 @@ impl BytesRead for PacketReader {
     }
 
     fn read(&mut self, buffer: &mut [u8], context: &CtxMap) -> anyhow::Result<Packet> {
-        read_packet(buffer, PacketType::Incoming, Config::get(context)?)
+        let config = Config::get(context)?;
+        let mut packet = read_packet(buffer, PacketType::Incoming, config)?;
+        packet.metadata.decompressed = self.decoder.is_some() && config.common.compression;
+        Ok(packet)
     }
 }
 
@@ -213,6 +216,7 @@ mod tests {
         assert_eq!(packet.metadata.packet_name, "LOGIN_COMPLETE");
         let packet = reader.read(&mut buffer[1..], &ctx).unwrap();
         assert_eq!(packet.metadata.packet_name, "PING");
+        assert!(packet.metadata.decompressed);
         assert_eq!(packet.content.body, [0]);
 
         let config = Arc::get_mut(ctx.get_mut::<Arc<Config>>().unwrap()).unwrap();
@@ -222,6 +226,7 @@ mod tests {
         let mut raw = PacketReader::game();
         let packet = raw.read(&mut [0xB9, 0, 1], &ctx).unwrap();
         assert_eq!(packet.content.body, [0, 1]);
+        assert!(!packet.metadata.decompressed);
         let packet = raw.read(&mut [0xFF, 42], &ctx).unwrap();
         assert_eq!(packet.metadata.packet_name, "UNKNOWN_0xFF");
         assert_eq!(packet.content.body, [42]);

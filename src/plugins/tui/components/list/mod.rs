@@ -37,6 +37,14 @@ pub struct StyledList {
 }
 
 impl StyledList {
+    pub fn stored_items(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn replace_item(&mut self, index: usize, item: ListItem<'static>) {
+        self.items[index].1 = item;
+    }
+
     #[allow(dead_code)]
     pub fn set_markable(mut self) -> Self {
         self.markable = true;
@@ -132,6 +140,10 @@ impl StyledList {
     #[allow(dead_code)]
     pub fn contains(&mut self, index: usize) -> bool {
         self.marked.contains(&index)
+    }
+
+    pub fn is_autoscrolling(&self) -> bool {
+        self.scroll_mode == ScrollMode::Auto
     }
 
     pub fn autoscroll(&mut self, enabled: bool) {
