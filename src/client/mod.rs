@@ -67,6 +67,15 @@ cfg_if! {
 }
 
 cfg_if! {
+    if #[cfg(feature = "openarena")] {
+        use crate::plugins::openarena;
+
+        register_plugin!(openarena::OpenArenaPlugin, dyn NetworkPlugin);
+        register_plugin!(openarena::Processors, dyn ProcessorPlugin);
+    }
+}
+
+cfg_if! {
     if #[cfg(feature = "uo")] {
         use crate::plugins::uo;
 
@@ -268,6 +277,7 @@ impl Client {
         println!("[OK] Build features");
         println!("  - tui        : {}", cfg!(feature = "tui"));
         println!("  - dbg-ui     : {}", cfg!(feature = "dbg-ui"));
+        println!("  - openarena  : {}", cfg!(feature = "openarena"));
         println!("  - uo         : {}", cfg!(feature = "uo"));
         println!("  - wow-wotlk  : {}", cfg!(feature = "wow-wotlk"));
         println!("  - replay     : {}", cfg!(feature = "replay"));

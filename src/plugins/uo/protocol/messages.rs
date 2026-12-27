@@ -139,15 +139,27 @@ pub(super) fn speech(f: &mut Fields) -> Result<()> {
         ensure!(data.len() >= 2, "Missing speech keyword count");
         let count = (u16::from_be_bytes([data[0], data[1]]) >> 4) as usize;
         let bytes = f.take(((count + 1) * 12).div_ceil(8))?;
+        f.derived("keyword_count", count);
+        f.bits("keyword_count", start, 0..12);
+        if count != 0 {
+            f.bits("keywords", start, 12..(count + 1) * 12);
+        }
         let mut keywords = Vec::with_capacity(count);
         for i in 1..=count {
             let at = i * 12 / 8;
             let pair = u16::from_be_bytes([bytes[at], bytes[at + 1]]);
+            f.bits(&format!("keywords/{}", i - 1), start, i * 12..(i + 1) * 12);
             keywords.push(if i % 2 == 0 { pair >> 4 } else { pair & 0x0FFF });
         }
-        f.record("keywords", start, keywords);
+        f.derived("keywords", keywords);
     } else {
         let ids: Vec<u16> = f.value("keywords")?;
+        if f.has("keyword_count") {
+            ensure!(
+                f.value::<usize>("keyword_count")? == ids.len(),
+                "Speech keyword count mismatch"
+            );
+        }
         ensure!(ids.len() < 4096, "Too many speech keywords");
         let mut data = vec![0; ((ids.len() + 1) * 12).div_ceil(8)];
         for (i, id) in std::iter::once(ids.len() as u16).chain(ids).enumerate() {

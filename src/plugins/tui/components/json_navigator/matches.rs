@@ -9,7 +9,8 @@ use crate::client::{ObjectSource, Packet};
 pub struct Matches {
     pub fields: Vec<Range<usize>>,
     pub records: Vec<Range<usize>>,
-    pub bytes: Vec<Range<usize>>,
+    pub bits: Vec<Range<usize>>,
+    pub event_bits: Option<Range<usize>>,
     pub first_line: Option<usize>,
 }
 
@@ -21,15 +22,24 @@ impl Matches {
             .any(|range| range.start <= span.offset && span.offset + span.size <= range.end)
     }
 
-    pub fn new(cursor: &JsonCursor, packet: &Packet, source: ObjectSource, id: u64) -> Self {
+    pub fn new(
+        cursor: &JsonCursor,
+        packet: &Packet,
+        filter: Option<(ObjectSource, u64)>,
+        activity: Option<&str>,
+    ) -> Self {
         let mut matches = Self::default();
         let json = &cursor.formatted;
-        let decimal = id.to_string();
+        let decimal = filter.map(|(_, id)| id.to_string());
         for (path, span) in &cursor.spans {
             let range = span.offset..span.offset + span.size;
             let alias = path.ends_with("_hex");
-            if (!alias && json[range.clone()] != decimal)
-                || source.selected_id(&cursor.origin, path) != Some(id)
+            let focused = activity == Some(path.as_str());
+            if !focused
+                && !filter.is_some_and(|(source, id)| {
+                    (alias || Some(&json[range.clone()]) == decimal.as_deref())
+                        && source.selected_id(&cursor.origin, path) == Some(id)
+                })
             {
                 continue;
             }
@@ -53,21 +63,25 @@ impl Matches {
                         .push(record.offset..record.offset + record.size);
                 }
             }
+            if focused {
+                matches.first_line = Some(json[..start].bytes().filter(|&b| b == b'\n').count());
+            }
             matches.fields.push(start..range.end);
-            if let Some(bytes) = packet.metadata.offsets_info.get(path)
-                && bytes.size > 0
-                && let Some(end) = bytes.offset.checked_add(bytes.size)
-                && end <= packet.content.body.len()
-            {
-                matches.bytes.push(bytes.offset..end);
+            if let Some(bits) = packet.field_bits(path) {
+                if focused {
+                    matches.event_bits = Some(bits.clone());
+                }
+                matches.bits.push(bits);
             }
         }
         matches.fields.sort_unstable_by_key(|r| r.start);
         matches.records.sort_unstable_by_key(|r| r.start);
         matches.records.dedup();
-        matches.bytes.sort_unstable_by_key(|r| r.start);
-        matches.bytes.dedup();
-        if let Some(first) = matches.fields.first() {
+        matches.bits.sort_unstable_by_key(|r| (r.start, r.end));
+        matches.bits.dedup();
+        if matches.first_line.is_none()
+            && let Some(first) = matches.fields.first()
+        {
             matches.first_line = Some(json[..first.start].bytes().filter(|&b| b == b'\n').count());
         }
         matches

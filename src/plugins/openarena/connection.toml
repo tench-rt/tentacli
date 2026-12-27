@@ -1,0 +1,50 @@
+# NOTE:
+# Avoid modifying this config directly if it is tracked in a public repository.
+# Use ConfigParser mechanisms to define a private/local override instead.
+[connection]
+# UDP server address in host:port format.
+host = "127.0.0.1:27960"
+# Set only in a private config for a password-protected server.
+password = ""
+# A GUID is generated once per run. Set a private one for a stable identity.
+# guid = "32 hexadecimal digits"
+
+[game]
+# Spectator name shown in the server's player list.
+name = "Tentacli"
+# OpenArena uses the legacy channel with protocol number 71.
+# Use 68 and true for Quake III, or 71 and false for modern ioquake3.
+protocol = 71
+legacy = true
+# Optional local directory containing PK3s for pure servers and map details.
+# pak_dir = "/usr/share/games/openarena/baseoa"
+
+[reconnect]
+initialization_timeout_secs = 15
+read_timeout_secs = 10
+
+[spectator]
+# false keeps the free camera. Set true to follow players on each map.
+# Pinning an object in the Observer never moves the camera.
+follow = false
+# Start with this player, ignoring name colors and case. Omit for a random player.
+# nickname = "Angelyss"
+# If the named player is absent, "free" waits in free camera mode.
+# "random" watches another player until the named player joins.
+on_missing = "random"
+# Optional rotation in seconds. Each switch picks a different active player.
+# Omit to stay with the same player. The timer restarts on each map.
+# switch_interval_secs = 30
+
+# Optional map overrides. Uncomment a whole block per map, including its header.
+# Each override locks the camera to one nickname and disables rotation.
+# Omit on_missing in a block to inherit the setting above.
+# [[spectator.targets]]
+# map = "oa_dm1"
+# nickname = "Dark"
+# on_missing = "free"
+
+# [[spectator.targets]]
+# map = "oa_dm3"
+# nickname = "Angelyss"
+# on_missing = "random"

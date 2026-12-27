@@ -1,13 +1,12 @@
-use ratatui::prelude::{Color, Line, Span, Style, Stylize};
+use ratatui::prelude::{Line, Span, Style, Stylize};
 use serde_json::Value;
-use std::collections::HashMap;
 
 use super::matches::Matches;
-use crate::client::{MetadataValue, ObjectSource};
+use crate::client::ObjectSource;
 use crate::plugins::tui::components::json_navigator::cursor::ValueSpan;
 use crate::plugins::tui::theme::{
-    HEADER_FG, HEX_HIGHLIGHT_BG, HEX_HIGHLIGHT_FG, JSON_HIGHLIGHT_BG, JSON_HIGHLIGHT_FG, RECORD_BG,
-    focus_style, match_style, object_style,
+    HEADER_FG, JSON_HIGHLIGHT_BG, JSON_HIGHLIGHT_FG, RECORD_BG, focus_style, match_style,
+    object_style,
 };
 
 pub fn format_value(value: &Value, indent: usize) -> String {
@@ -92,98 +91,6 @@ fn format_array(arr: &[Value], indent: usize) -> String {
 
     out.push_str(&format!("{pad}]"));
     out
-}
-
-pub fn hex_with_highlight<'a>(
-    data: &'a [u8],
-    columns: usize,
-    offset: Option<&MetadataValue>,
-    matches: &Matches,
-    in_match: bool,
-) -> Vec<Line<'a>> {
-    let selection = offset
-        .map(|v| v.offset..v.offset + v.size)
-        .unwrap_or_default();
-    let selected = if in_match {
-        focus_style()
-    } else {
-        Style::new()
-            .fg(HEX_HIGHLIGHT_FG)
-            .bg(HEX_HIGHLIGHT_BG)
-            .bold()
-    };
-    let normal = Style::new().fg(Color::LightCyan);
-    let mut ranges = matches.bytes.iter().peekable();
-    let mut lines = Vec::new();
-    for (line_idx, chunk) in data.chunks(columns).enumerate() {
-        let start = line_idx * columns;
-        let mut spans = vec![Span::styled(
-            format!("{start:04x}: "),
-            Style::new().fg(Color::Gray).bold(),
-        )];
-        for (i, byte) in chunk.iter().enumerate() {
-            let pos = start + i;
-            while ranges.peek().is_some_and(|r| r.end <= pos) {
-                ranges.next();
-            }
-            let hit = ranges
-                .peek()
-                .copied()
-                .filter(|r| r.contains(&pos) && !(in_match && **r == selection));
-            let style = if hit.is_some() {
-                match_style()
-            } else if selection.contains(&pos) {
-                selected
-            } else {
-                normal
-            };
-            if i > 0 {
-                let space = if hit.is_some_and(|r| r.start < pos) {
-                    match_style()
-                } else if selection.contains(&pos) && selection.start < pos {
-                    selected
-                } else {
-                    Style::default()
-                };
-                spans.push(Span::styled(" ", space));
-            }
-            spans.push(Span::styled(format!("{byte:02x}"), style));
-        }
-        lines.push(Line::from(spans));
-    }
-    lines
-}
-
-pub fn aggregate_field_span(
-    offsets: &HashMap<String, MetadataValue>,
-    path: &str,
-) -> Option<MetadataValue> {
-    let prefix = if path.is_empty() {
-        "/".to_string()
-    } else {
-        format!("{}/", path)
-    };
-
-    let mut min_offset: Option<usize> = None;
-    let mut max_end: Option<usize> = None;
-
-    for (k, v) in offsets {
-        if k.starts_with(&prefix) {
-            let start = v.offset;
-            let end = v.offset + v.size;
-
-            min_offset = Some(min_offset.map_or(start, |m| m.min(start)));
-            max_end = Some(max_end.map_or(end, |m| m.max(end)));
-        }
-    }
-
-    match (min_offset, max_end) {
-        (Some(start), Some(end)) if end > start => Some(MetadataValue {
-            offset: start,
-            size: end - start,
-        }),
-        _ => None,
-    }
 }
 
 pub fn json_with_highlight<'a>(
@@ -307,20 +214,4 @@ pub fn ensure_visible(scroll: &mut u16, start: usize, end: usize, view_height: u
     } else if end >= scroll_usize + view_height {
         *scroll = (end + 1 - view_height) as u16;
     }
-}
-
-pub fn clamp_scroll(scroll: &mut u16, node_start: usize, node_end: usize, view_height: usize) {
-    if view_height == 0 {
-        return;
-    }
-
-    let min = node_start;
-    let max = node_end.saturating_sub(view_height.saturating_sub(1));
-
-    let max = max.max(min);
-
-    let s = *scroll as usize;
-    let clamped = s.clamp(min, max);
-
-    *scroll = clamped as u16;
 }

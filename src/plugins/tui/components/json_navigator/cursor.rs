@@ -74,12 +74,43 @@ impl JsonCursor {
     pub fn step_backward(&mut self) -> Option<Metadata> {
         let prev = match self.state.current_index {
             Some(i) if i > 0 => i - 1,
+            Some(_) if !self.is_at_root() => {
+                self.step_out();
+                return self.current_metadata();
+            }
             Some(_) => return None,
             None => self.state.max_index,
         };
 
         self.state.current_index = Some(prev);
         self.current_metadata()
+    }
+
+    pub fn step_down(&mut self) -> bool {
+        if self.step_forward().is_some() {
+            return true;
+        }
+        if self.is_at_root() {
+            return false;
+        }
+        // Continue after the enclosing object or array. Keep the final field
+        // selected if there is no later sibling at any level.
+        let current = mem::take(&mut self.state);
+        self.state.path.clone_from(&current.path);
+        while !self.is_at_root() {
+            self.step_out();
+            if self.step_forward().is_some() {
+                return true;
+            }
+        }
+        self.state = current;
+        false
+    }
+
+    pub fn select_root(&mut self, last: bool) {
+        self.state.path.clear();
+        self.update_state();
+        self.state.current_index = Some(if last { self.state.max_index } else { 0 });
     }
 
     fn current_metadata(&self) -> Option<Metadata> {
@@ -120,10 +151,20 @@ impl JsonCursor {
             return;
         };
 
-        if matches!(value, Value::Object(_) | Value::Array(_)) {
+        if matches!(value, Value::Object(map) if !map.is_empty())
+            || matches!(value, Value::Array(array) if !array.is_empty())
+        {
             self.state.extend_path();
             self.update_state();
         }
+    }
+
+    pub fn seek(&mut self, path: &str) {
+        if !self.spans.contains_key(path) {
+            return;
+        }
+        self.state.path = path.split('/').map(str::to_owned).collect();
+        self.step_out();
     }
 
     pub fn step_out(&mut self) {

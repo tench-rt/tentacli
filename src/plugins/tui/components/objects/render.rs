@@ -11,8 +11,8 @@ use super::{Objects, Pane};
 use crate::plugins::tui::components::filter_hint;
 use crate::plugins::tui::layout::{Values, split_horizontal, split_vertical};
 use crate::plugins::tui::theme::{
-    ALT_ROW_BG, DIVIDER, FOCUS_BG, HEADER_BG, HEADER_FG, MATCH_BG, MUTED, PANEL_BG, PIN_FG, ROW_BG,
-    SELECTED_BG, match_style, object_style,
+    ALT_ROW_BG, DIVIDER, EXCLUDED_FG, FOCUS_BG, HEADER_BG, HEADER_FG, MATCH_BG, MUTED, PANEL_BG,
+    PIN_FG, ROW_BG, SELECTED_BG, activity_color, excluded_style, match_style, object_style,
 };
 use crate::plugins::tui::traits::UIComponent;
 
@@ -130,7 +130,9 @@ impl UIComponent for Objects {
         );
         self.render_tabs(frame, tabs);
         let footer = Rect::new(footer.x, footer.y + gap, footer.width, 1);
-        if self.observing {
+        if self.show_excluded {
+            self.render_excluded(frame, summary, body, footer);
+        } else if self.observing {
             self.render_observer(frame, summary, body, footer);
         } else {
             self.render_viewer(frame, summary, body, footer);
@@ -140,16 +142,139 @@ impl UIComponent for Objects {
 
 impl Objects {
     fn render_tabs(&self, frame: &mut Frame, area: Rect) {
+        let short = area.width < 55;
+        let excluded = self.show_excluded;
+        let count = self.exclusions.len();
+        let badge = if count > 0 {
+            excluded_style(!excluded)
+        } else {
+            Style::new().fg(MUTED).bg(ROW_BG).bold()
+        };
         let tabs = Line::from(vec![
-            tab(" Object Viewer ", !self.observing),
+            tab(
+                if short { " Viewer " } else { " Object Viewer " },
+                !self.observing && !excluded,
+            ),
             Span::raw(" "),
-            tab(" Object Observer ", self.observing),
+            tab(
+                if short {
+                    " Observer "
+                } else {
+                    " Object Observer "
+                },
+                self.observing && !excluded,
+            ),
             Span::raw(format!(" {} ", self.pins.len()))
                 .fg(PANEL_BG)
                 .bg(PIN_FG)
                 .bold(),
+            Span::raw(" "),
+            Span::styled(" E ", badge),
+            if count > 0 {
+                Span::styled(" Excluded ", excluded_style(excluded))
+            } else {
+                tab(" Excluded ", excluded)
+            },
+            Span::styled(format!(" {count} "), badge),
         ]);
         frame.render_widget(Paragraph::new(tabs).centered().bg(ROW_BG), area);
+    }
+
+    fn render_excluded(&mut self, frame: &mut Frame, summary: Rect, body: Rect, footer: Rect) {
+        self.fields_area = body;
+        self.page = body.height.saturating_sub(1) as usize;
+        let total = self.exclusions.len();
+        let info = if total == 0 {
+            " No exclusions".to_string()
+        } else {
+            format!(
+                " {} / {total}  ·  Paused pins {}  ·  Packets stay visible",
+                self.excluded_index + 1,
+                self.paused.len()
+            )
+        };
+        frame.render_widget(
+            Paragraph::new(info).fg(if total > 0 { EXCLUDED_FG } else { MUTED }),
+            summary,
+        );
+        if total == 0 {
+            let help = ["X   Exclude an object", "Shift+X   Exclude its type"];
+            frame.render_widget(
+                Paragraph::new(help.join("\n")).centered().fg(HEADER_FG),
+                body,
+            );
+            frame.render_widget(instructions(&[("Esc", "Back")], footer.width), footer);
+            return;
+        }
+        let start = self
+            .excluded_index
+            .saturating_sub(self.page / 2)
+            .min(total.saturating_sub(self.page));
+        let wide = body.width >= 70;
+        let long_ids = self
+            .exclusions
+            .entries()
+            .any(|(_, id, _, _)| id.is_some_and(|id| id > u32::MAX.into()));
+        let mut widths = vec![
+            Constraint::Length(1),
+            Constraint::Length(if long_ids { 18 } else { 10 }),
+            Constraint::Length(if wide { 16 } else { 9 }),
+            Constraint::Fill(1),
+        ];
+        let mut titles = vec!["", "ID", "Type", "Name"];
+        if wide {
+            widths.push(Constraint::Length(14));
+            titles.push("Source");
+        }
+        let rows = self
+            .exclusions
+            .entries()
+            .enumerate()
+            .skip(start)
+            .take(self.page)
+            .map(|(i, (label, id, kind, name))| {
+                let active = i == self.excluded_index;
+                let mut cells = vec![
+                    Cell::from(if active { "›" } else { " " }),
+                    Cell::from(
+                        id.map_or_else(|| "All IDs".to_string(), |id| format!("0x{id:08X}")),
+                    ),
+                    Cell::from(Span::styled(kind, object_style(kind, false))),
+                    Cell::from(name),
+                ];
+                if wide {
+                    cells.push(Cell::from(label));
+                }
+                if active {
+                    Row::new(cells).fg(Color::White).bg(SELECTED_BG).bold()
+                } else {
+                    Row::new(cells).bg(stripe(i))
+                }
+            });
+        frame.render_widget(
+            Table::new(rows, widths)
+                .header(header(titles))
+                .column_spacing(2),
+            body,
+        );
+        scrollbar(
+            frame,
+            Rect::new(body.x, body.y + 1, body.width, body.height - 1),
+            start,
+            total,
+        );
+        frame.render_widget(
+            instructions(
+                &[
+                    ("Enter", "Restore"),
+                    ("Esc", "Back"),
+                    ("C", "Restore all"),
+                    ("↑↓", "Select"),
+                ],
+                footer.width,
+            ),
+            footer,
+        );
     }
 
     fn render_viewer(&mut self, frame: &mut Frame, summary: Rect, body: Rect, footer: Rect) {
@@ -204,6 +329,8 @@ impl Objects {
             &[
                 ("Tab", "Observer"),
                 ("F", row.map_or("", |_| filter_hint(active))),
+                ("X", if row.is_some() { "Exclude" } else { "" }),
+                ("Shift+X", if row.is_some() { "Exclude type" } else { "" }),
                 ("Enter", if row.is_some() { "View" } else { "" }),
                 ("Space", pin_action),
                 ("C", if reset { "Reset filters" } else { "" }),
@@ -221,11 +348,13 @@ impl Objects {
         }
         if self.rows.is_empty() {
             let reason = if searching {
-                "No matches"
+                Span::raw("No matches").fg(MUTED)
+            } else if !self.exclusions.is_empty() {
+                Span::raw("No visible objects · E to review exclusions").fg(EXCLUDED_FG)
             } else {
-                "Waiting for visible objects"
+                Span::raw("Waiting for visible objects").fg(MUTED)
             };
-            frame.render_widget(Paragraph::new(reason).centered().fg(MUTED), table);
+            frame.render_widget(Paragraph::new(reason).centered(), table);
             return;
         }
         let wide = table.width >= 79;
@@ -372,9 +501,12 @@ impl Objects {
         let pin_count = self.pins.len();
         let Some(pin) = self.pins.get_mut(self.current) else {
             frame.render_widget(
-                Paragraph::new("Pin an object in Object Viewer with Space")
-                    .centered()
-                    .fg(HEADER_FG),
+                Paragraph::new(if self.paused.is_empty() {
+                    Span::raw("Pin an object in Object Viewer with Space").fg(HEADER_FG)
+                } else {
+                    Span::raw("Pins paused · E to review exclusions").fg(EXCLUDED_FG)
+                })
+                .centered(),
                 body,
             );
             frame.render_widget(
@@ -385,7 +517,7 @@ impl Objects {
         };
         self.page = body.height.saturating_sub(3) as usize;
         if self.pane == Pane::Auto {
-            self.pane = if pin.fields.len() > self.page && pin.history.len() <= self.page {
+            self.pane = if pin.fields.len() > self.page && pin.entries().len() <= self.page {
                 Pane::State
             } else {
                 Pane::History
@@ -395,6 +527,8 @@ impl Objects {
         let active = self.filter == Some(pin.key);
         let keys = [
             ("Tab", "Viewer"),
+            ("H", pin.history_hint()),
+            ("F", filter_hint(active)),
             (
                 "Enter",
                 if fields_active {
@@ -411,9 +545,10 @@ impl Objects {
                     "Scroll history"
                 },
             ),
-            ("F", filter_hint(active)),
-            ("←→", "Pins"),
             ("Space", "Unpin"),
+            ("X", "Exclude"),
+            ("Shift+X", "Exclude type"),
+            ("←→", "Pins"),
             (
                 "C",
                 if self.filter.is_some() && !active {
@@ -432,8 +567,16 @@ impl Objects {
             Span::raw(format!(" ‹ {}/{} ›  ", self.current + 1, pin_count))
                 .fg(PIN_FG)
                 .bold(),
-            Span::styled(format!(" {} ", pin.kind), object_style(&pin.kind, false)),
-            Span::raw(format!("  {}   ", pin.name)).white().bold(),
+            Span::styled(format!(" {} ", pin.kind), object_style(&pin.kind, true)),
+            if pin.name.is_empty() {
+                Span::default()
+            } else {
+                Span::raw(format!(" {} ", pin.name))
+                    .fg(PANEL_BG)
+                    .bg(HEADER_FG)
+                    .bold()
+            },
+            Span::raw("  "),
             if pin.visible {
                 Span::raw("● Live").light_green()
             } else {
@@ -465,7 +608,7 @@ impl Objects {
             .min(pin.fields.len().saturating_sub(self.page));
         pin.history_scroll = pin
             .history_scroll
-            .min(pin.history.len().saturating_sub(self.page));
+            .min(pin.entries().len().saturating_sub(self.page));
 
         if self.fields_area.width > 0 {
             let title = if pin.visible {
@@ -514,15 +657,28 @@ impl Objects {
             let area = card(
                 frame,
                 self.history_area,
-                "History",
+                if pin.show_events { "Events" } else { "History" },
                 !fields_active,
                 pin.history_scroll,
-                pin.history.len(),
+                pin.entries().len(),
             );
-            let keys = pin.history.iter().map(|c| c.path.len()).max().unwrap_or(0);
+            let entries = pin.entries();
+            if pin.show_events && entries.is_empty() {
+                let message = if pin.visible {
+                    "Waiting for activity…"
+                } else {
+                    "Waiting for object…"
+                };
+                frame.render_widget(Paragraph::new(message).fg(MUTED), area);
+                return;
+            }
+            let keys = entries
+                .iter()
+                .map(|c| c.path.len().max(c.action.len()))
+                .max()
+                .unwrap_or(0);
             let width = keys.clamp(9, (area.width as usize / 3).max(9));
-            let rows = pin
-                .history
+            let rows = entries
                 .iter()
                 .enumerate()
                 .skip(pin.history_scroll)
@@ -531,7 +687,7 @@ impl Objects {
                     let color = match change.action {
                         "Removed" | "Gap" => Color::LightRed,
                         "Changed" => Color::Rgb(133, 201, 255),
-                        _ => PIN_FG,
+                        _ => activity_color(change.transition),
                     };
                     let action = if change.path.is_empty() {
                         change.action.to_string()

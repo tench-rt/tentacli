@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use super::Key;
-use crate::client::{CtxMap, ObjectSource, ServerLabel};
+use super::{Exclusions, Link};
+use crate::client::{Activity, ActivityTransition, CtxMap, ObjectSource, ServerLabel};
 
 // Bound both the backlog between TUI frames and the scrollback per pin.
 const PENDING: usize = 64;
@@ -53,6 +54,7 @@ pub struct Change {
     pub action: &'static str,
     pub path: String,
     pub text: String,
+    pub transition: ActivityTransition,
 }
 
 pub struct Pin {
@@ -63,12 +65,23 @@ pub struct Pin {
     pub visible: bool,
     pub fields: Vec<Field>,
     pub history: VecDeque<Change>,
+    events: Option<VecDeque<Change>>,
+    first_event: usize,
+    pub show_events: bool,
     pub history_scroll: usize,
     feed: Arc<Mutex<Feed>>,
 }
 
 impl Pin {
-    pub fn new(key: Key, kind: &str, name: String, state: Option<Value>, temporary: bool) -> Self {
+    pub fn new(
+        key: Key,
+        kind: &str,
+        name: String,
+        state: Option<Value>,
+        temporary: bool,
+        show_events: bool,
+        first_event: usize,
+    ) -> Self {
         let mut feed = Feed::default();
         feed.push(state);
         let mut pin = Self {
@@ -79,6 +92,9 @@ impl Pin {
             visible: false,
             fields: Vec::new(),
             history: VecDeque::new(),
+            events: show_events.then(VecDeque::new),
+            first_event,
+            show_events,
             history_scroll: 0,
             feed: Arc::new(Mutex::new(feed)),
         };
@@ -185,20 +201,105 @@ impl Pin {
         self.visible = true;
     }
 
+    pub fn entries(&self) -> &VecDeque<Change> {
+        if self.show_events
+            && let Some(entries) = &self.events
+        {
+            return entries;
+        }
+        &self.history
+    }
+
+    pub fn toggle_history(&mut self) -> bool {
+        if self.events.is_some() {
+            self.show_events = !self.show_events;
+            self.history_scroll = 0;
+            return true;
+        }
+        false
+    }
+
+    pub fn history_hint(&self) -> &'static str {
+        if self.show_events {
+            "Raw changes"
+        } else if self.events.is_some() {
+            "Events"
+        } else {
+            ""
+        }
+    }
+
+    fn event(time: &str, event: &Activity) -> Change {
+        Change {
+            time: time.into(),
+            action: event.kind,
+            path: String::new(),
+            text: event.text.clone(),
+            transition: event.transition,
+        }
+    }
+
+    pub fn record(&mut self, time: &str, event: &Activity) {
+        self.push(true, Self::event(time, event));
+    }
+
+    pub fn refilter(&mut self, links: &[Link], rules: &Exclusions) {
+        let Some(entries) = &mut self.events else {
+            return;
+        };
+        // The packet log owns the original events. Refill only the bounded
+        // window since this pin was created, and only when rules change.
+        entries.clear();
+        entries.extend(
+            links
+                .iter()
+                .skip(self.first_event)
+                .rev()
+                .filter(|link| link.label == self.key.0 && link.event.objects.contains(&self.key.1))
+                .filter_map(|link| {
+                    let event = link.visible_event(rules)?;
+                    event
+                        .objects
+                        .contains(&self.key.1)
+                        .then(|| Self::event(&link.time, event))
+                })
+                .take(HISTORY),
+        );
+        if self.show_events {
+            self.history_scroll = 0;
+        }
+    }
+
     fn log(&mut self, time: &str, action: &'static str, path: &str, text: String) {
+        self.push(
+            false,
+            Change {
+                time: time.into(),
+                action,
+                path: path.into(),
+                text,
+                transition: ActivityTransition::Other,
+            },
+        );
+    }
+
+    fn push(&mut self, event: bool, change: Change) {
+        let history = if event {
+            let Some(entries) = self.events.as_mut() else {
+                return;
+            };
+            entries
+        } else {
+            &mut self.history
+        };
         // Keep the same entry in view when reading older history.
-        if self.history_scroll > 0 {
+        if event == self.show_events && self.history_scroll > 0 {
             self.history_scroll = (self.history_scroll + 1).min(HISTORY - 1);
         }
-        if self.history.len() == HISTORY {
-            self.history.pop_back();
+        if history.len() == HISTORY {
+            history.pop_back();
         }
-        self.history.push_front(Change {
-            time: time.into(),
-            action,
-            path: path.into(),
-            text,
-        });
+        history.push_front(change);
     }
 }
 

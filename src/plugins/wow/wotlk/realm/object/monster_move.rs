@@ -195,7 +195,20 @@ impl PacketHandler for Handler {
                 z: (start.z + dest.z) * 0.5,
             };
 
-            for LinearPoint3D(point) in offsets {
+            for (index, LinearPoint3D(point)) in offsets.iter_mut().enumerate() {
+                // One little-endian word holds three signed quarter-unit offsets.
+                let path = format!("linear_path/{index}");
+                if let Some(word) = packet.field_bits(&path) {
+                    for (axis, range) in [("x", 0..11), ("y", 11..22), ("z", 22..32)] {
+                        let key = format!("{path}/{axis}");
+                        let bits = word.start + range.start..word.start + range.end;
+                        packet
+                            .metadata
+                            .offsets_info
+                            .insert(key.clone(), MetadataValue::from_bits(&bits));
+                        packet.metadata.bit_ranges.insert(key, bits);
+                    }
+                }
                 point.x = middle.x - point.x;
                 point.y = middle.y - point.y;
                 point.z = middle.z - point.z;
@@ -473,6 +486,19 @@ mod tests {
         let json: serde_json::Value = serde_json::from_str(&packet.content.json).unwrap();
         assert_eq!(json["linear_path"].as_array().unwrap().len(), 1);
         assert_eq!(json["linear_path"][0]["x"], 3.0);
+        let start = (packet.content.body.len() - 4) * 8;
+        assert_eq!(
+            packet.field_bits("linear_path/0/x"),
+            Some(start..start + 11)
+        );
+        assert_eq!(
+            packet.field_bits("linear_path/0/y"),
+            Some(start + 11..start + 22)
+        );
+        assert_eq!(
+            packet.field_bits("linear_path/0/z"),
+            Some(start + 22..start + 32)
+        );
         let state = (super::super::source().inspect)(&ctx, WYRM.0).unwrap();
         assert_eq!(state["spline"]["flags"], "NONE");
         assert_eq!(state["path"][1]["x"], 3.0);

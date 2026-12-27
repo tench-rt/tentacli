@@ -17,13 +17,18 @@ use tokio::sync::mpsc::Sender;
 use tokio_util::sync::CancellationToken;
 
 pub mod events;
-#[cfg(all(test, any(feature = "uo", feature = "wow-wotlk")))]
+#[cfg(all(
+    test,
+    any(feature = "uo", feature = "wow-wotlk", feature = "openarena")
+))]
 mod tests;
 
 use crate::client::SharedContext;
 use crate::client::prelude::*;
 use crate::events_runtime;
-use crate::plugins::tui::components::app::events::{ChoicesEvent, ClearFilter, OutputEvent};
+use crate::plugins::tui::components::app::events::{
+    ChoicesEvent, ClearFilter, ExclusionsChanged, OutputEvent,
+};
 use crate::plugins::tui::components::json_navigator::{self, JsonNavigator};
 use crate::plugins::tui::components::log_viewer::{self, LogViewer};
 use crate::plugins::tui::components::modal::Modal;
@@ -68,6 +73,14 @@ impl App {
             self.filter().await?;
         } else if self.objects.holds_focus() {
             self.objects.emit_down(event).await?;
+        } else if matches!(event.code, KeyCode::Char('a' | 'A')) && self.log_viewer.can_toggle() {
+            let index = self.log_viewer.toggle();
+            self.show_selection(index).await?;
+        } else if event.code == KeyCode::Esc
+            && self.json_navigator.holds_focus()
+            && self.json_navigator.activity.is_some()
+        {
+            self.json_navigator.emit_down(event).await?;
         } else if event.code == KeyCode::Esc && self.log_viewer.filter_target().is_some() {
             self.apply_filter(None).await?;
         } else if matches!(event.code, KeyCode::Char('o' | 'O')) {
@@ -76,7 +89,14 @@ impl App {
             self.json_navigator.emit_down(event).await?;
         } else if self.log_viewer.holds_focus() {
             if event.code == KeyCode::Right {
+                // A live selection may have queued SetItem on this tick.
+                // Apply it before focusing or it will reset navigation.
+                self.json_navigator.try_update_all().await?;
                 self.json_navigator.on_focus();
+            } else if self.log_viewer.in_activity()
+                && matches!(event.code, KeyCode::PageUp | KeyCode::PageDown)
+            {
+                self.json_navigator.emit_down(event).await?;
             }
             self.log_viewer.emit_down(event).await?;
         }
@@ -112,7 +132,12 @@ impl App {
         self.objects
             .follow_filter(target.map(|(label, id, _)| (label, id)))
             .await;
-        if let Some(index) = self.log_viewer.filter(target, &self.output_items) {
+        let index = self.log_viewer.filter(target, &self.output_items);
+        self.show_selection(index).await
+    }
+
+    async fn show_selection(&mut self, index: Option<usize>) -> anyhow::Result<()> {
+        if let Some(index) = index {
             self.select(index).await?;
         } else {
             self.selected_label = None;
@@ -126,6 +151,7 @@ impl App {
             self.selected_label = Some(*label);
             self.json_navigator.source = self.objects.source(label);
             self.json_navigator.filter_id = self.log_viewer.filter_target().map(|(_, id)| id);
+            self.json_navigator.activity = self.log_viewer.activity(index).cloned();
             self.emit_down(json_navigator::events::SetItem(item.clone()))
                 .await?;
         }
@@ -249,6 +275,29 @@ impl EventHandler<log_viewer::events::SelectedIndex> for App {
     }
 }
 
+impl EventHandler<log_viewer::events::ActivityAdded> for App {
+    async fn callback(
+        &mut self,
+        event: log_viewer::events::ActivityAdded,
+    ) -> anyhow::Result<Vec<Echo>> {
+        for link in &self.log_viewer.activities()[event.0] {
+            self.objects.record(link.label, &link.time, &link.event);
+        }
+        Ok(vec![])
+    }
+}
+
+impl EventHandler<ExclusionsChanged> for App {
+    async fn callback(&mut self, _: ExclusionsChanged) -> anyhow::Result<Vec<Echo>> {
+        self.objects.refilter_events(self.log_viewer.activities());
+        self.log_viewer.set_exclusions(self.objects.exclusions());
+        if self.log_viewer.in_activity() {
+            self.show_selection(self.log_viewer.selected()).await?;
+        }
+        Ok(vec![])
+    }
+}
+
 impl EventHandler<ClearFilter> for App {
     async fn callback(&mut self, _: ClearFilter) -> anyhow::Result<Vec<Echo>> {
         self.apply_filter(None).await?;
@@ -272,7 +321,7 @@ impl EventHandler<KeyEvent> for App {
 
 events_runtime! {
     impl EventsRuntime for App {
-        local_events = [log_viewer::events::SelectedIndex, ClearFilter, KeyEvent];
+        local_events = [log_viewer::events::SelectedIndex, log_viewer::events::ActivityAdded, ClearFilter, ExclusionsChanged, KeyEvent];
         children = [modal, objects, log_viewer, json_navigator];
     }
 }

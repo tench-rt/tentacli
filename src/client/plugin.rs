@@ -540,8 +540,8 @@ where
         write_timeout: Option<Duration>,
     ) -> JoinHandle<Result<(), AttemptError>> {
         tokio::spawn(async move {
+            let mut serializer = self.get_serializer();
             let write = async {
-                let mut serializer = self.get_serializer();
                 while let Some(batch) = packets.recv().await {
                     for packet in batch {
                         let mut bytes = {
@@ -557,11 +557,24 @@ where
                 }
                 Ok(())
             };
-            tokio::select! {
+            let result = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => Ok(()),
                 result = write => result,
+            };
+            if result.is_ok() && self.enabled_outgoing() && matches!(self.protocol(), Protocol::UDP)
+            {
+                // Closing a UDP socket is invisible to its peer. Bound the entire
+                // best-effort farewell, including waiting for the context lock.
+                let _ = timeout(Duration::from_millis(100), async {
+                    let datagram = serializer.disconnect_datagram(&*context.read().await);
+                    if let Some(mut bytes) = datagram {
+                        let _ = tx.write(&mut bytes).await;
+                    }
+                })
+                .await;
             }
+            result
         })
     }
     async fn read_next_packet(
@@ -691,9 +704,10 @@ where
             if !self.enabled_outgoing() {
                 continue;
             }
-            if let HandlerOutput::Packets(batch) = &output {
+            if let HandlerOutput::Packets(batch) = &mut output {
+                let outgoing = batch.iter_mut().map(Packet::take_for_send).collect();
                 control
-                    .wait(packets.send(batch.clone()))
+                    .wait(packets.send(outgoing))
                     .await?
                     .map_err(|_| AttemptError::Command(Echo::Drop))?;
             }
@@ -841,6 +855,44 @@ where
     }
 }
 
+/// An object leaving the observer's view may still exist in the world.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum ActivityTransition {
+    Appeared,
+    LeftView,
+    Destroyed,
+    #[default]
+    Other,
+}
+
+/// One observation in a decoded packet. The path uses the same keys as
+/// offsets_info. Object IDs are scoped to this event, even in a batch.
+#[derive(Clone)]
+pub struct Activity {
+    pub kind: &'static str,
+    pub transition: ActivityTransition,
+    pub text: String,
+    pub path: String,
+    /// Optional labels and sibling fields to show in the compact event view.
+    pub details: &'static [(&'static str, &'static str)],
+    pub objects: Vec<u64>,
+    /// Participant types at the time of this event, including unnamed items.
+    pub object_types: &'static [&'static str],
+    /// A standalone observation that still applies when a participant is
+    /// excluded. It must pass the same visibility rules as the full event.
+    pub fallback: Option<Box<Activity>>,
+}
+
+#[derive(Default)]
+pub struct PacketActivity {
+    pub events: Vec<Activity>,
+    /// Optional category for a running traffic counter, e.g. snapshots.
+    pub traffic: Option<&'static str>,
+}
+
+/// Project the packet as received. The live context may already be newer.
+pub type ActivitySource = fn(&Packet) -> PacketActivity;
+
 // this is the part of the NetworkPlugin
 // this plugin allows to add 3rd-party processors to the same label
 pub trait ProcessorPlugin: Sync {
@@ -849,6 +901,10 @@ pub trait ProcessorPlugin: Sync {
     fn label(&self) -> ServerLabel;
 
     fn object_source(&self) -> Option<ObjectSource> {
+        None
+    }
+
+    fn activity_source(&self) -> Option<ActivitySource> {
         None
     }
 }

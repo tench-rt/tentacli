@@ -104,7 +104,7 @@ fn gump_block(f: &mut Fields, name: &str) -> Result<Vec<u8>> {
     }
     ensure!(len >= 4, "Invalid compressed gump length");
     let size = f.u32(&format!("{name}_length"))? as usize;
-    inflate(f.take(len - 4)?, size)
+    f.expand(len - 4, |block| inflate(block, size))
 }
 
 pub(super) fn gump(f: &mut Fields, opcode: u8) -> Result<()> {
@@ -115,24 +115,27 @@ pub(super) fn gump(f: &mut Fields, opcode: u8) -> Result<()> {
         return f.list("lines", count.into(), |f| f.unicode16("text"));
     }
 
-    let start = f.position();
     let layout = gump_block(f, "layout")?;
-    f.record("layout", start, Text::Utf8.decode(&layout)?);
+    f.record(
+        "layout",
+        f.position() - layout.len(),
+        Text::Utf8.decode(&layout)?,
+    );
     let count = f.u32("line_count")? as usize;
-    let start = f.position();
     let bytes = gump_block(f, "text")?;
+    let start = f.position() - bytes.len();
     ensure!(
         count <= bytes.len() / 2 && count <= u16::MAX as usize,
         "Invalid gump line count"
     );
     let mut lines = Fields::reader(&bytes);
     let mut values = Vec::new();
-    for _ in 0..count {
+    for i in 0..count {
         let size = u16::from_be_bytes(lines.take(2)?.try_into()?) as usize;
+        f.span(&format!("lines/{i}"), start + lines.position(), size * 2);
         values.push(Text::Big.decode(lines.take(size * 2)?)?);
     }
     ensure!(lines.rest().is_empty(), "Trailing gump text");
-    // All decompressed lines share one compressed span on the wire.
     f.record("lines", start, values);
     Ok(())
 }
@@ -155,6 +158,7 @@ pub(super) fn house(f: &mut Fields) -> Result<()> {
     );
     let count = f.u8("plane_count")?;
     f.list("planes", count.into(), |f| {
+        let plane_start = f.position();
         let plane = f.u8("plane")?;
         let low_size = f.u8("size_low")? as usize;
         let low_length = f.u8("compressed_low")? as usize;
@@ -162,16 +166,27 @@ pub(super) fn house(f: &mut Fields) -> Result<()> {
         let size = low_size | ((high & 0xF0) << 4);
         let length = low_length | ((high & 0x0F) << 8);
         let mode = plane >> 4;
-        f.derived_from("mode", "plane", mode);
-        f.derived_from("level", "plane", plane & 0x0F);
+        f.derived("mode", mode);
+        f.bits("mode", plane_start, 0..4);
+        f.derived("level", plane & 0x0F);
+        f.bits("level", plane_start, 4..8);
         let start = f.position();
-        let data = inflate(f.take(length)?, size)?;
+        let data = f.expand(length, |block| inflate(block, size))?;
         let width = match mode {
             0 => 5, 1 => 4, 2 => 2,
             _ => anyhow::bail!("Invalid UO house plane mode"),
         };
         ensure!(size.is_multiple_of(width), "Partial house tile");
-        let tiles: Vec<_> = data.chunks_exact(width).map(|row| {
+        let tiles: Vec<_> = data.chunks_exact(width).enumerate().map(|(i, row)| {
+            let key = format!("tiles/{i}");
+            let offset = start + i * width;
+            f.span(&key, offset, width);
+            if mode != 2 {
+                f.span(&format!("{key}/graphic"), offset, 2);
+                for (j, axis) in ["x", "y", "z"].iter().take(width - 2).enumerate() {
+                    f.span(&format!("{key}/{axis}"), offset + 2 + j, 1);
+                }
+            }
             let graphic = u16::from_be_bytes([row[0], row[1]]);
             match mode {
                 0 => json!({"graphic": graphic, "x": row[2] as i8, "y": row[3] as i8, "z": row[4] as i8}),

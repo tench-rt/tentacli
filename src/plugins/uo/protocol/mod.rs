@@ -132,12 +132,15 @@ pub(super) fn inspect(packet: &mut Packet, config: &Config) -> Result<()> {
         }
     };
     if handled && (outgoing || !packet.content.body.is_empty()) {
-        let (json, offsets, secrets) = f.finish()?;
+        let (json, secrets, expanded) = f.finish(&mut packet.metadata)?;
+        if !expanded.is_empty() {
+            packet.set_body(expanded);
+            packet.metadata.decompressed = true;
+        }
         for range in secrets {
             packet.content.body[range].fill(0);
         }
         packet.set_json(json);
-        packet.set_offset_info(offsets);
     }
     Ok(())
 }
