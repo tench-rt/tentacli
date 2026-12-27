@@ -1,5 +1,5 @@
 use super::*;
-#[cfg(all(feature = "openarena", not(any(feature = "uo", feature = "wow-wotlk"))))]
+#[cfg(all(feature = "oa", not(any(feature = "uo", feature = "wow-wotlk"))))]
 use crate::plugins::openarena as game;
 #[cfg(feature = "uo")]
 use crate::plugins::uo::game;
@@ -12,7 +12,7 @@ use ratatui::buffer::Buffer;
 use ratatui::style::Color;
 use serde_json::{Value, json};
 
-#[cfg(feature = "openarena")]
+#[cfg(feature = "oa")]
 mod activity;
 
 fn id_field() -> &'static str {
@@ -57,13 +57,7 @@ async fn add(app: &mut App, label: ServerLabel, name: &str, data: Value) {
 
 async fn add_packet(app: &mut App, label: ServerLabel, packet: Packet) {
     let item = OutputItem::Packet(packet);
-    app.output_items.push((label, item.clone()));
-    app.emit_down(OutputEvent {
-        label: label.to_string(),
-        items: vec![item],
-    })
-    .await
-    .unwrap();
+    app.append(label, 0, vec![item]).await.unwrap();
     flush(app).await;
 }
 
@@ -122,6 +116,12 @@ async fn packet_navigation_crosses_nested_edges_and_home_end_stay_in_the_packet(
             .insert(field.into(), MetadataValue { offset, size: 1 });
     }
     add_packet(&mut app, game::PLUGIN_LABEL, packet).await;
+    let preview = draw(&mut app, 200, 21);
+    assert!(preview.contains("\"first\": 101") && !preview.contains("\"last\": 303"));
+    input(&mut app, KeyCode::Right).await;
+    input(&mut app, KeyCode::End).await;
+    assert!(draw(&mut app, 200, 21).contains("\"last\": 303"));
+    input(&mut app, KeyCode::Left).await;
     add(&mut app, game::PLUGIN_LABEL, "NEXT", json!({"other": 1})).await;
     for code in [
         KeyCode::Home,
@@ -289,14 +289,7 @@ async fn large_packet_batch_selects_the_last_packet_without_blocking() {
             OutputItem::Packet(packet)
         })
         .collect::<Vec<_>>();
-    app.output_items
-        .extend(items.iter().cloned().map(|item| (label, item)));
-    app.emit_down(OutputEvent {
-        label: label.to_string(),
-        items,
-    })
-    .await
-    .unwrap();
+    app.append(label, 0, items).await.unwrap();
     tokio::time::timeout(Duration::from_secs(2), flush(&mut app))
         .await
         .unwrap();
@@ -577,4 +570,243 @@ async fn object_modal_preserves_json_focus_and_yields_to_server_choices() {
     for (width, height) in [(12, 4), (60, 12), (104, 24)] {
         draw(&mut app, width, height);
     }
+}
+
+async fn finish_search(app: &mut App) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while app.log_viewer.history.searching() {
+            if app.log_viewer.poll() {
+                let key = app.log_viewer.selected();
+                app.show_selection(key).await.unwrap();
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    flush(app).await;
+    assert_eq!(app.log_viewer.history.error, None);
+}
+
+fn test_rows(n: usize) -> Vec<OutputItem> {
+    (0..n)
+        .map(|i| {
+            let id = if i == 0 || i == 70 { 42 } else { 500 + i };
+            let field = id_field();
+            let mut p = Packet::default();
+            p.set_packet_name(format!("ROW_{i:04}"));
+            p.set_body(vec![(i % 256) as u8; 12_000]);
+            p.set_json(json!({field:id,"nested":{field:id},"index":i}).to_string());
+            p.metadata
+                .offsets_info
+                .insert("index".into(), MetadataValue { offset: 1, size: 1 });
+            OutputItem::Packet(p)
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn history_older_pages_keep_original_times_ids_and_unique_filter_matches() {
+    let mut app = app().await;
+    app.log_viewer.history.settings.memory_mib = 1;
+    let label = game::PLUGIN_LABEL;
+    app.append(label, 1_700_000_000_123, test_rows(160))
+        .await
+        .unwrap();
+    flush(&mut app).await;
+    assert_eq!(app.log_viewer.history.retained(), 160);
+    assert_eq!(app.log_viewer.selected(), Some(159));
+    input(&mut app, KeyCode::Home).await;
+    let screen = draw(&mut app, 200, 30);
+    assert!(screen.contains(".123][RECV]: ROW_0000"), "{screen}");
+    assert!(screen.contains("\"index\": 0"));
+    input(&mut app, KeyCode::Right).await;
+    assert_eq!(app.json_navigator.selected_id(), Some(42));
+    input(&mut app, KeyCode::Char('f')).await;
+    finish_search(&mut app).await;
+    assert_eq!(app.log_viewer.history.count(0), 2);
+    assert_eq!(app.log_viewer.selected(), Some(0));
+    input(&mut app, KeyCode::End).await;
+    assert_eq!(app.log_viewer.selected(), Some(70));
+    assert!(draw(&mut app, 200, 30).contains("\"index\": 70"));
+    input(&mut app, KeyCode::Esc).await;
+    input(&mut app, KeyCode::End).await;
+    assert_eq!(app.log_viewer.selected(), Some(159));
+    for _ in 0..55 {
+        input(&mut app, KeyCode::Up).await;
+    }
+    assert_eq!(app.log_viewer.selected(), Some(104));
+    assert!(draw(&mut app, 200, 30).contains("\"index\": 104"));
+}
+
+#[tokio::test]
+async fn history_memory_mode_expires_rows_but_preserves_their_original_numbers() {
+    use crate::plugins::recording::Mode;
+    let mut app = app().await;
+    app.log_viewer.history.settings.memory_mib = 1;
+    app.log_viewer.history.settings.mode = Mode::Memory;
+    app.append(game::PLUGIN_LABEL, 0, test_rows(400))
+        .await
+        .unwrap();
+    flush(&mut app).await;
+    let expired = app.log_viewer.history.discarded();
+    assert!(expired > 350);
+    assert!(draw(&mut app, 200, 20).contains("older entries expired"));
+    input(&mut app, KeyCode::Home).await;
+    assert_eq!(app.log_viewer.selected(), Some(expired));
+    input(&mut app, KeyCode::Up).await;
+    assert_eq!(app.log_viewer.selected(), Some(399));
+}
+
+#[tokio::test]
+async fn save_dialog_keeps_receiving_packets_and_never_replaces_files() {
+    use crate::plugins::recording::{Capture, Recorder, Settings};
+    let mut app = app().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (recorder, worker) = Recorder::start(
+        Settings {
+            directory: dir.path().to_owned(),
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap();
+    let ctx = SharedContext::default();
+    ctx.write().await.insert(recorder.clone());
+    app.save.recorder = Some(recorder.clone());
+    let mut capture = Capture::new(&*ctx.read().await, "session-test").unwrap();
+    let mut p = Packet::default();
+    p.set_packet_name("WORLD".into());
+    capture.prepare(&p, &ctx).await;
+    capture.commit(&p);
+    for pass in 0..2 {
+        app.key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL))
+            .await
+            .unwrap();
+        assert!(draw(&mut app, 155, 28).contains("Save session"));
+        for c in dir.path().join("quick.ten").to_str().unwrap().chars() {
+            input(&mut app, KeyCode::Char(c)).await;
+        }
+        add_packet(&mut app, game::PLUGIN_LABEL, p.clone()).await;
+        input(&mut app, KeyCode::Enter).await;
+        app.save.poll(true).await;
+        let screen = draw(&mut app, 155, 28);
+        assert!(
+            screen.contains(if pass == 0 {
+                "Session saved"
+            } else {
+                "Save failed"
+            }),
+            "{screen}"
+        );
+        input(&mut app, KeyCode::Esc).await;
+        assert!(!app.save.open);
+        assert!(!app.shutdown.is_cancelled());
+    }
+    assert_eq!(app.log_viewer.history.retained(), 2);
+    recorder.finish(worker).await.unwrap();
+    let reader = crate::plugins::session::ten::Reader::open(
+        std::fs::File::open(dir.path().join("quick.ten")).unwrap(),
+    )
+    .unwrap();
+    assert!(!reader.recovered());
+}
+
+#[tokio::test]
+async fn history_preserves_cold_selection_when_a_new_page_cannot_be_written() {
+    let mut app = app().await;
+    app.log_viewer.history.settings.memory_mib = 1;
+    let label = game::PLUGIN_LABEL;
+    app.append(label, 0, test_rows(100)).await.unwrap();
+    input(&mut app, KeyCode::Home).await;
+    assert_eq!(app.log_viewer.selected(), Some(0));
+    // Simulate insufficient disk space on just the next group of pages.
+    app.log_viewer.history.settings.disk_mib = 0;
+    app.append(label, 1, test_rows(20)).await.unwrap();
+    assert!(app.log_viewer.history.error.is_some());
+    let expired = app.log_viewer.history.discarded();
+    assert!(expired > 0 && expired < 30);
+    app.log_viewer.history.settings.disk_mib = 1;
+    app.append(label, 2, test_rows(120)).await.unwrap();
+    assert_eq!(app.log_viewer.history.discarded(), expired);
+    assert_eq!(app.log_viewer.history.count(0), 240 - expired);
+    assert_eq!(app.log_viewer.selected(), Some(0));
+    input(&mut app, KeyCode::End).await;
+    assert_eq!(app.log_viewer.selected(), Some(239));
+    input(&mut app, KeyCode::Home).await;
+    assert!(draw(&mut app, 200, 30).contains("ROW_0000"));
+}
+
+#[tokio::test]
+async fn history_rotates_full_files_without_renumbering_search_results() {
+    let mut app = app().await;
+    app.log_viewer.history.settings.memory_mib = 1;
+    app.log_viewer.history.settings.disk_mib = 1;
+    let label = game::PLUGIN_LABEL;
+    let mut rows = test_rows(220);
+    // Distinct payloads force rotation even with compression enabled.
+    let mut words = (0..).map(|i: u32| i.wrapping_mul(2654435761).to_le_bytes());
+    for row in &mut rows {
+        let OutputItem::Packet(packet) = row else {
+            unreachable!()
+        };
+        for chunk in packet.content.body.chunks_exact_mut(4) {
+            chunk.copy_from_slice(&words.next().unwrap());
+        }
+    }
+    app.append(label, 0, rows).await.unwrap();
+    let first = app.log_viewer.history.discarded();
+    assert!(first > 1 && first < 180);
+    assert_eq!(app.log_viewer.history.count(0), 220 - first);
+    input(&mut app, KeyCode::Home).await;
+    assert_eq!(app.log_viewer.selected(), Some(first));
+    app.log_viewer.filter(Some((label, 501)));
+    finish_search(&mut app).await;
+    assert_eq!(app.log_viewer.history.count(0), 0);
+    let id = first + usize::from(first == 70);
+    app.log_viewer.filter(Some((label, 500 + id as u64)));
+    finish_search(&mut app).await;
+    assert_eq!(app.log_viewer.history.count(0), 1);
+    assert_eq!(app.log_viewer.selected(), Some(id));
+    assert!(draw(&mut app, 200, 30).contains(&format!("ROW_{id:04}")));
+}
+
+#[tokio::test]
+async fn history_spills_only_a_placeholder_for_private_packets() {
+    let mut app = app().await;
+    app.log_viewer.history.settings.memory_mib = 1;
+    let mut p = Packet::default();
+    p.set_packet_name("LOGIN".into());
+    p.set_json(r#"{"password":"test-only-secret"}"#.into());
+    p.set_body(b"test-only-secret".to_vec());
+    add_packet(&mut app, "session-test", p).await;
+    app.append(game::PLUGIN_LABEL, 0, test_rows(100))
+        .await
+        .unwrap();
+    input(&mut app, KeyCode::Home).await;
+    let (_, OutputItem::Packet(packet), _) = app.log_viewer.details(0).unwrap() else {
+        panic!()
+    };
+    assert_eq!(packet.metadata.packet_name, "LOGIN");
+    assert!(packet.content.body.is_empty());
+    assert!(packet.content.json.contains("Private payload omitted"));
+    assert!(!packet.content.json.contains("test-only-secret"));
+}
+
+#[tokio::test]
+async fn history_replacing_a_search_keeps_only_the_last_filter() {
+    let mut app = app().await;
+    app.log_viewer.history.settings.memory_mib = 1;
+    let label = game::PLUGIN_LABEL;
+    app.append(label, 0, test_rows(160)).await.unwrap();
+    for target in [42, 501, 502, 584, 505] {
+        app.log_viewer.filter(Some((label, target)));
+    }
+    app.append(label, 1, test_rows(20)).await.unwrap();
+    finish_search(&mut app).await;
+    assert_eq!(app.log_viewer.history.count(0), 2);
+    input(&mut app, KeyCode::Home).await;
+    assert_eq!(app.log_viewer.selected(), Some(5));
+    input(&mut app, KeyCode::End).await;
+    assert_eq!(app.log_viewer.selected(), Some(165));
 }

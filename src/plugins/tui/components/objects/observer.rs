@@ -4,8 +4,8 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use super::Exclusions;
 use super::Key;
-use super::{Exclusions, Link};
 use crate::client::{Activity, ActivityTransition, CtxMap, ObjectSource, ServerLabel};
 
 // Bound both the backlog between TUI frames and the scrollback per pin.
@@ -26,7 +26,7 @@ struct Feed {
 }
 
 impl Feed {
-    fn push(&mut self, value: Option<Value>) {
+    fn push(&mut self, value: Option<Value>, time: DateTime<Utc>) {
         if self.last.as_deref() == value.as_ref() {
             return;
         }
@@ -37,7 +37,7 @@ impl Feed {
         }
         self.pending.push_back(Sample {
             at: Instant::now(),
-            time: Utc::now(),
+            time,
             value: self.last.clone(),
         });
     }
@@ -66,7 +66,7 @@ pub struct Pin {
     pub fields: Vec<Field>,
     pub history: VecDeque<Change>,
     events: Option<VecDeque<Change>>,
-    first_event: usize,
+    originals: VecDeque<(String, Activity)>,
     pub show_events: bool,
     pub history_scroll: usize,
     feed: Arc<Mutex<Feed>>,
@@ -80,10 +80,9 @@ impl Pin {
         state: Option<Value>,
         temporary: bool,
         show_events: bool,
-        first_event: usize,
     ) -> Self {
         let mut feed = Feed::default();
-        feed.push(state);
+        feed.push(state, Utc::now());
         let mut pin = Self {
             key,
             temporary,
@@ -93,14 +92,14 @@ impl Pin {
             fields: Vec::new(),
             history: VecDeque::new(),
             events: show_events.then(VecDeque::new),
-            first_event,
+            originals: VecDeque::new(),
             show_events,
             history_scroll: 0,
             feed: Arc::new(Mutex::new(feed)),
         };
         pin.drain();
         if !pin.visible {
-            let time = Local::now().format("%H:%M:%S").to_string();
+            let time = Local::now().format("%H:%M:%S%.3f").to_string();
             pin.log(&time, "Pinned", "", "Waiting for object".into());
         }
         pin
@@ -114,7 +113,14 @@ impl Pin {
         move |updated, ctx| {
             if label == updated {
                 let state = (source.inspect)(ctx, id);
-                feed.lock().unwrap().push(state);
+                #[cfg(feature = "replay")]
+                let time = ctx
+                    .get::<crate::plugins::replay::ReplayTime>()
+                    .and_then(|time| DateTime::from_timestamp_millis(time.0))
+                    .unwrap_or_else(Utc::now);
+                #[cfg(not(feature = "replay"))]
+                let time = Utc::now();
+                feed.lock().unwrap().push(state, time);
             }
         }
     }
@@ -135,7 +141,7 @@ impl Pin {
             let time = sample
                 .time
                 .with_timezone(&Local)
-                .format("%H:%M:%S")
+                .format("%H:%M:%S%.3f")
                 .to_string();
             if skipped > 0 {
                 self.log(&time, "Gap", "", format!("{skipped} snapshots skipped"));
@@ -239,32 +245,32 @@ impl Pin {
         }
     }
 
-    pub fn record(&mut self, time: &str, event: &Activity) {
-        self.push(true, Self::event(time, event));
+    pub fn record(&mut self, time: &str, event: &Activity, rules: &Exclusions) {
+        // Keep only this pin's recent originals. Refiltering a pin should never
+        // read a day of packet history, even if its packets have been paged out.
+        if self.originals.len() == HISTORY {
+            self.originals.pop_back();
+        }
+        self.originals.push_front((time.into(), event.clone()));
+        if let Some(event) = rules.visible_event(self.key.0, event)
+            && event.objects.contains(&self.key.1)
+        {
+            self.push(true, Self::event(time, event));
+        }
     }
 
-    pub fn refilter(&mut self, links: &[Link], rules: &Exclusions) {
+    pub fn refilter(&mut self, rules: &Exclusions) {
         let Some(entries) = &mut self.events else {
             return;
         };
-        // The packet log owns the original events. Refill only the bounded
-        // window since this pin was created, and only when rules change.
         entries.clear();
-        entries.extend(
-            links
-                .iter()
-                .skip(self.first_event)
-                .rev()
-                .filter(|link| link.label == self.key.0 && link.event.objects.contains(&self.key.1))
-                .filter_map(|link| {
-                    let event = link.visible_event(rules)?;
-                    event
-                        .objects
-                        .contains(&self.key.1)
-                        .then(|| Self::event(&link.time, event))
-                })
-                .take(HISTORY),
-        );
+        entries.extend(self.originals.iter().filter_map(|(time, event)| {
+            let event = rules.visible_event(self.key.0, event)?;
+            event
+                .objects
+                .contains(&self.key.1)
+                .then(|| Self::event(time, event))
+        }));
         if self.show_events {
             self.history_scroll = 0;
         }

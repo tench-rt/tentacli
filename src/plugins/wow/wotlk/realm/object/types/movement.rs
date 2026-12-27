@@ -203,10 +203,20 @@ pub struct MovementInfo {
     #[br(if(movement_flags.contains(MovementFlags::TAXI)), args(movement_extra_flags))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub taxi_info: Option<TaxiInfo>,
+    // WotLK sends pitch before fall time while swimming, flying or when
+    // the vehicle permits pitching. CAN_FLY alone does not carry this float.
+    #[br(if(movement_flags.intersects(MovementFlags::SWIMMING | MovementFlags::FLYING)
+        || movement_extra_flags.contains(MovementExtraFlags::ALWAYS_ALLOW_PITCHING)))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pitch: Option<f32>,
     pub fall_time: u32,
     #[br(if(movement_flags.contains(MovementFlags::JUMPING)))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub jump_info: Option<JumpInfo>,
+    // The flight-path elevation follows any jump vector, before movement speeds.
+    #[br(if(movement_flags.contains(MovementFlags::SPLINE_ELEVATION)))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spline_elevation: Option<f32>,
 }
 
 #[derive(BinRead, BinWrite, FieldsMetadata, Serialize, PartialEq, Debug)]
@@ -547,6 +557,66 @@ impl Default for ObjectUpdateFlags {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn movement_optional_pitch_and_elevation_preserve_offsets() {
+        for (flags, extra, pitch, elevation) in [
+            (
+                MovementFlags::CAN_FLY,
+                MovementExtraFlags::NONE,
+                false,
+                false,
+            ),
+            (
+                MovementFlags::SWIMMING,
+                MovementExtraFlags::NONE,
+                true,
+                false,
+            ),
+            (MovementFlags::FLYING, MovementExtraFlags::NONE, true, false),
+            (
+                MovementFlags::SPLINE_ELEVATION,
+                MovementExtraFlags::NONE,
+                false,
+                true,
+            ),
+            (
+                MovementFlags::SPLINE_ELEVATION | MovementFlags::JUMPING,
+                MovementExtraFlags::ALWAYS_ALLOW_PITCHING,
+                true,
+                true,
+            ),
+        ] {
+            let mut data = flags.bits().to_le_bytes().to_vec();
+            data.extend(extra.bits().to_le_bytes());
+            data.extend([0; 20]); // time and oriented position
+            if pitch {
+                data.extend(1.25f32.to_le_bytes());
+            }
+            let fall_offset = data.len();
+            data.extend(700u32.to_le_bytes());
+            if flags.contains(MovementFlags::JUMPING) {
+                data.extend([0; 16]);
+            }
+            if elevation {
+                data.extend(2.5f32.to_le_bytes());
+            }
+
+            let mut input = std::io::Cursor::new(&data);
+            let info = MovementInfo::read_le(&mut input).unwrap();
+            assert_eq!(input.position() as usize, data.len());
+            assert_eq!(info.pitch, pitch.then_some(1.25));
+            assert_eq!(info.spline_elevation, elevation.then_some(2.5));
+            assert_eq!(info.fall_time, 700);
+            let mut ctx = MetadataContext::default();
+            info.calculate(&mut ctx);
+            assert_eq!(ctx.metadata["fall_time"].offset, fall_offset);
+            assert_eq!(ctx.offset, data.len());
+            let mut output = std::io::Cursor::new(Vec::new());
+            info.write_le(&mut output).unwrap();
+            assert_eq!(output.into_inner(), data);
+        }
+    }
 
     #[test]
     fn spline_facing_fields_match_their_serialized_coordinates() {

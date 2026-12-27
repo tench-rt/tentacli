@@ -65,7 +65,7 @@ async fn activity_tracks_two_events_in_one_packet_and_independent_selections() {
         app.json_navigator.activity_path(),
         Some("snapshot/entities/0/event")
     );
-    assert_eq!(app.output_items.len(), 3);
+    assert_eq!(app.log_viewer.history.retained(), 3);
     input(&mut app, KeyCode::Char('a')).await;
     assert_eq!(app.json_navigator.activity_path(), None);
     assert!(draw(&mut app, 200, 25).contains("\"sequence\": 101"));
@@ -362,13 +362,7 @@ async fn entering_the_latest_live_event_does_not_lose_focus_to_a_queued_packet()
     add_packet(&mut app, OA, snapshot()).await;
     input(&mut app, KeyCode::Char('a')).await;
     let item = OutputItem::Packet(snapshot());
-    app.output_items.push((OA, item.clone()));
-    app.emit_down(OutputEvent {
-        label: OA.to_owned(),
-        items: vec![item],
-    })
-    .await
-    .unwrap();
+    app.append(OA, 0, vec![item]).await.unwrap();
     // A key can arrive after selection, before the next terminal tick.
     app.try_update_all().await.unwrap();
     input(&mut app, KeyCode::Right).await;
@@ -638,7 +632,7 @@ async fn excluding_the_filtered_player_keeps_the_other_event_and_the_whole_snaps
     for value in ["ITEM_PICKUP", "FIRE_WEAPON", "ab cd ef 12"] {
         assert!(raw.contains(value), "{raw}");
     }
-    assert_eq!(app.output_items.len(), 2);
+    assert_eq!(app.log_viewer.history.retained(), 2);
     input(&mut app, KeyCode::Char('a')).await;
     for key in [
         KeyCode::Char('o'),
@@ -714,7 +708,7 @@ async fn excluding_the_victim_or_all_players_hides_the_entire_obituary() {
         let screen = draw(&mut app, 200, 30);
         assert!(screen.contains("No visible events"));
         assert!(!screen.contains("OBITUARY") && !screen.contains("Angel"));
-        assert_eq!(app.output_items.len(), 2);
+        assert_eq!(app.log_viewer.history.retained(), 2);
     }
 }
 
@@ -752,4 +746,138 @@ async fn exclude_items_rebuilds_only_events_since_pin_and_keeps_unrelated_fire()
     assert_eq!(rows, 2);
     input(&mut app, KeyCode::Esc).await;
     assert!(draw(&mut app, 200, 30).contains("6 events"));
+}
+
+#[tokio::test]
+async fn history_activity_loads_a_cold_event_and_its_original_packet() {
+    let mut app = app().await;
+    app.log_viewer.history.settings.memory_mib = 1;
+    let items = (0..100)
+        .map(|i| {
+            let mut p = snapshot();
+            p.content.body.resize(12000, i as u8);
+            p.content.json = p.content.json.replace("Angel", &format!("Angel{i}"));
+            OutputItem::Packet(p)
+        })
+        .collect();
+    app.append(OA, 0, items).await.unwrap();
+    flush(&mut app).await;
+    input(&mut app, KeyCode::Char('a')).await;
+    input(&mut app, KeyCode::Home).await;
+    assert_eq!(app.log_viewer.selected(), Some(0));
+    assert!(draw(&mut app, 200, 24).contains("Angel0"));
+    assert_eq!(
+        app.json_navigator.activity_path(),
+        Some("snapshot/entities/0/event")
+    );
+    let source = app.objects.source(OA).unwrap();
+    app.apply_filter(Some((OA, 1, source))).await.unwrap();
+    finish_search(&mut app).await;
+    assert_eq!(app.log_viewer.history.count(1), 100);
+    input(&mut app, KeyCode::Home).await;
+    assert_eq!(
+        app.json_navigator.activity_path(),
+        Some("snapshot/entities/1/event")
+    );
+    input(&mut app, KeyCode::End).await;
+    assert_eq!(app.log_viewer.selected(), Some(99));
+}
+
+/// A day at 20 snapshots and 20 commands per second, without a network or
+/// wall-clock delays. Use --release --ignored --nocapture for measurements.
+#[tokio::test]
+#[ignore = "accelerated 24-hour history stress test"]
+async fn history_24h_openarena() {
+    use std::time::Instant;
+    let mut app = app().await;
+    let start = Instant::now();
+    let mut idle = Packet::default();
+    idle.set_type(PacketType::Outgoing);
+    idle.set_packet_name("CLC_MOVE".into());
+    idle.set_body(vec![0; 24]);
+    let samples = 24 * 3600 * 20;
+    let snapshot = snapshot();
+    for i in 0..samples {
+        let ms = 1_700_000_000_000 + i as i64 * 50;
+        let mut p = snapshot.clone();
+        p.content.json = p
+            .content
+            .json
+            .replace("\"sequence\":101", &format!("\"sequence\":{i}"));
+        let mut command = idle.clone();
+        command.set_json(format!(
+            r#"{{"usercmd":{{"server_time_ms":{ms},"input_changed":false}}}}"#
+        ));
+        for packet in [p, command] {
+            app.log_viewer
+                .push(&mut app.objects, OA, ms, OutputItem::Packet(packet))
+                .await;
+        }
+    }
+    let elapsed = start.elapsed();
+    let history = &app.log_viewer.history;
+    assert_eq!(history.error, None);
+    assert_eq!(history.retained(), 2 * samples);
+    assert_eq!(history.count(1), 2 * samples);
+    let (hot, disk, pages) = history.usage();
+    let search = Instant::now();
+    app.log_viewer.filter(Some((OA, 1)));
+    finish_search(&mut app).await;
+    let search_time = search.elapsed();
+    assert_eq!(app.log_viewer.history.count(0), samples);
+    assert_eq!(app.log_viewer.history.count(1), samples);
+    input(&mut app, KeyCode::Home).await;
+    assert_eq!(app.log_viewer.selected(), Some(0));
+    input(&mut app, KeyCode::Char('a')).await;
+    input(&mut app, KeyCode::Home).await;
+    assert!(draw(&mut app, 190, 36).contains("FIRE_WEAPON"));
+    assert_eq!(
+        app.json_navigator.activity_path(),
+        Some("snapshot/entities/1/event")
+    );
+    input(&mut app, KeyCode::End).await;
+    assert_eq!(app.log_viewer.selected(), Some(2 * samples - 2));
+    println!(
+        "measured rows={} hot_bytes={hot} disk_bytes={disk} pages={pages} ingestion_ms={} filter_ms={}",
+        2 * samples,
+        elapsed.as_millis(),
+        search_time.as_millis()
+    );
+}
+
+#[tokio::test]
+async fn history_cold_obituaries_apply_the_same_fallback_as_live_events() {
+    let mut app = match_viewer().await;
+    app.log_viewer.history.settings.memory_mib = 1;
+    let mut p = Packet::default();
+    p.set_packet_name("SVC_SNAPSHOT".into());
+    p.set_json(obituary().to_string());
+    p.set_body(vec![0; 12000]);
+    app.append(OA, 0, vec![OutputItem::Packet(p); 100])
+        .await
+        .unwrap();
+    for code in [
+        KeyCode::Char('o'),
+        KeyCode::Down,
+        KeyCode::Char('x'),
+        KeyCode::Esc,
+    ] {
+        input(&mut app, code).await;
+    }
+    finish_search(&mut app).await;
+    app.log_viewer.filter(Some((OA, 0)));
+    finish_search(&mut app).await;
+    assert_eq!(app.log_viewer.history.count(1), 100);
+    input(&mut app, KeyCode::Char('a')).await;
+    input(&mut app, KeyCode::Home).await;
+    let screen = draw(&mut app, 200, 30);
+    assert!(
+        screen.contains("Angel died · ROCKET") && !screen.contains("Dark killed"),
+        "{screen}"
+    );
+    app.log_viewer.filter(Some((OA, 1)));
+    finish_search(&mut app).await;
+    assert_eq!(app.log_viewer.history.count(1), 0);
+    // The full packet remains navigable with the excluded killer's ID.
+    assert_eq!(app.log_viewer.history.count(0), 100);
 }

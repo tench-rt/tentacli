@@ -713,7 +713,7 @@ impl Objects {
                 Table::new(
                     rows,
                     [
-                        Constraint::Length(8),
+                        Constraint::Length(if area.width >= 64 { 12 } else { 8 }),
                         Constraint::Length(width as u16),
                         Constraint::Fill(1),
                     ],

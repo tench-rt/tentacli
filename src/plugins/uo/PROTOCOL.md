@@ -76,6 +76,13 @@ in `font_name`. ASCII fonts share `fonts.mul`. Unicode font 0 uses
 `unifont.mul`, and Unicode font 3 uses `unifont3.mul`. A client can
 override the requested font or fall back to another one.
 
+In `BUFF` (0xDF), `icon_name` labels the two bytes of `icon` even when
+[removing an effect](https://github.com/ServUO/ServUO/blob/d76bf4443cf76d081ddaf8f57c87ff33749256af/Scripts/Misc/BuffIcons.cs#L486-L497)
+omits the localized title. Each entry in `effects` has its own icon ID.
+Labels follow [ClassicUO](https://github.com/ClassicUO/ClassicUO/blob/392ff0013d6e6c5eb1d05e82a4d4fd4ac9ba8568/src/ClassicUO.Client/Game/Data/BuffTable.cs#L9)
+and [ModernUO](https://github.com/modernuo/ModernUO/blob/ad44b97a5866980a979b342c2ddaefdfcaf0e074/Projects/UOContent/Engines/BuffIcons/BuffIcon.cs#L3).
+For example, 1119 is `Heat of Battle`. Unknown IDs stay numeric.
+
 In `MOBILE_STATUS` type 6, `modifiers` contains 15 signed 16-bit values.
 The first five are resistance caps. `defense_chance_increase` is the current
 bonus and `max_defense_chance_increase` is its cap. When present, the next
@@ -160,6 +167,17 @@ For item labels, body types, palette names and localized text, the live plugin
 looks for `tiledata.mul`, `mobtypes.txt`, `hues.mul` and `Cliloc.enu` in
 `~/UO/Ultima Online Classic`. Missing files fall back to built-in labels
 and raw IDs. Shards can customize graphics, names and localization entries.
+
+The plugin starts reading client files during login. It can send the game
+login and process movement while the localization table loads. A packet with
+localized text waits for the table so the first translation is available.
+
+For compressed `Cliloc.enu`, the plugin saves one expanded copy under
+`tentacli/uo/cliloc-enu.cache` in the system's user cache directory
+(`~/.cache` by default on Linux). The file contains client strings and
+checksums only. The plugin checks both files on startup and rebuilds stale
+or damaged copies. Deleting the cache is safe. A read-only cache directory
+does not prevent login.
 
 `PLAY_SOUND` displays `playback_mode` as `QUIET_REPEAT` (0) or `PLAY_ONCE` (1).
 The live plugin reads [sound names](https://github.com/ClassicUO/ClassicUO/blob/main/src/ClassicUO.Assets/SoundsLoader.cs#L47)

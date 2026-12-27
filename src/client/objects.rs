@@ -42,13 +42,28 @@ impl ObjectSource {
     }
 
     pub fn mentions(&self, value: &Value, id: u64) -> bool {
-        fn contains(value: &Value, field: &str, id: u64, source: &ObjectSource) -> bool {
-            match value {
-                Value::Object(map) => map.iter().any(|(key, v)| contains(v, key, id, source)),
-                Value::Array(values) => values.iter().any(|v| contains(v, field, id, source)),
-                _ => value.as_u64() == Some(id) && (source.is_id)(field, id),
-            }
+        self.visit(value, "", &mut |candidate| candidate == id)
+    }
+
+    fn visit(&self, value: &Value, field: &str, f: &mut impl FnMut(u64) -> bool) -> bool {
+        match value {
+            Value::Object(map) => map.iter().any(|(key, v)| self.visit(v, key, f)),
+            Value::Array(values) => values.iter().any(|v| self.visit(v, field, f)),
+            _ => value
+                .as_u64()
+                .is_some_and(|id| (self.is_id)(field, id) && f(id)),
         }
-        contains(value, "", id, self)
+    }
+
+    #[cfg(feature = "tui")]
+    pub(crate) fn references(&self, value: &Value) -> Vec<u64> {
+        let mut ids = Vec::new();
+        self.visit(value, "", &mut |id| {
+            ids.push(id);
+            false
+        });
+        ids.sort_unstable();
+        ids.dedup();
+        ids
     }
 }

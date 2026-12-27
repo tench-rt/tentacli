@@ -307,6 +307,44 @@ fn uo_font_labels_use_the_message_encoding_and_original_two_bytes() {
 }
 
 #[test]
+fn uo_buff_icon_labels_use_their_own_wire_ids_even_on_removal() {
+    let cfg = config();
+    let removed = variable(0xDF, &hex("00000001 045F 0000 00000000"));
+    let packet = protocol::decode(&removed, Incoming, &cfg).unwrap();
+    let fields: Value = serde_json::from_str(&packet.content.json).unwrap();
+    assert_eq!(fields["icon"], 1119);
+    assert_eq!(fields["icon_name"], "Heat of Battle");
+    assert!(fields.get("effects").is_none());
+    let span = &packet.metadata.offsets_info["icon_name"];
+    assert_eq!((span.offset, span.size), (4, 2));
+    assert_eq!(packet.content.body, removed[3..]);
+
+    let frame = variable(0xDF, &hex("00000001 045F 0002 *4 03ED *29 *4 040E *29"));
+    let packet = protocol::decode(&frame, Incoming, &cfg).unwrap();
+    let fields: Value = serde_json::from_str(&packet.content.json).unwrap();
+    for (path, id, label, offset) in [
+        ("icon", 1119, "Heat of Battle", 4),
+        ("effects/0/icon", 1005, "Night Sight", 12),
+        ("effects/1/icon", 1038, "Poison", 47),
+    ] {
+        assert_eq!(fields.pointer(&format!("/{path}")).unwrap(), id);
+        assert_eq!(fields.pointer(&format!("/{path}_name")).unwrap(), label);
+        for key in [path.to_string(), format!("{path}_name")] {
+            let span = &packet.metadata.offsets_info[&key];
+            assert_eq!((span.offset, span.size), (offset, 2));
+        }
+    }
+
+    for icon in [0u16, 1003, 1061, 1125, u16::MAX] {
+        let mut frame = removed.clone();
+        frame[7..9].copy_from_slice(&icon.to_be_bytes());
+        let fields = check_frame(&cfg, Incoming, &frame, "icon").unwrap();
+        assert_eq!(fields["icon"], icon);
+        assert!(fields.get("icon_name").is_none());
+    }
+}
+
+#[test]
 fn uo_time_fields_use_packet_specific_units_and_keep_the_wire_width() {
     let cfg = config();
     for (frame, key, value, offset, size) in [

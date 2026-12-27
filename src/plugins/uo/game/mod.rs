@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use std::sync::Arc;
+use tokio::sync::RwLock;
 use tokio::sync::mpsc::Sender;
-use tokio::sync::{OnceCell, RwLock};
 use tokio_util::sync::CancellationToken;
 
 mod create_character;
@@ -13,7 +13,9 @@ pub(super) mod world;
 
 use crate::client::prelude::*;
 use crate::plugins::uo::config::Config;
-use crate::plugins::uo::inspection::{Catalog, Inspector};
+#[cfg(any(feature = "recording", feature = "replay"))]
+use crate::plugins::uo::inspection::Catalog;
+use crate::plugins::uo::inspection::{CatalogLoad, Inspector};
 use crate::plugins::uo::login;
 use crate::plugins::uo::network::{PacketReader, PacketSerializer};
 
@@ -47,14 +49,12 @@ struct InWorld;
 
 pub struct GamePlugin {
     policy: ReconnectPolicy,
-    catalog: OnceCell<Arc<Catalog>>,
 }
 
 impl GamePlugin {
     pub fn new(config: &Config) -> Self {
         Self {
             policy: config.reconnect.policy(),
-            catalog: OnceCell::new(),
         }
     }
 }
@@ -64,13 +64,86 @@ impl Default for GamePlugin {
         let reconnect = Config::load().map(|cfg| cfg.reconnect).unwrap_or_default();
         Self {
             policy: reconnect.policy(),
-            catalog: OnceCell::new(),
         }
     }
 }
 
 #[async_trait]
 impl NetworkPlugin for GamePlugin {
+    #[cfg(any(feature = "recording", feature = "replay"))]
+    fn session_profile(&self) -> Option<SessionProfile> {
+        Some(SessionProfile {
+            config: "uo/connection.toml",
+            start_at: "LOGIN_CONFIRM",
+            allowed: |packet| {
+                use super::opcodes::Opcode;
+                // Several Classic character-management packets include a password or IP.
+                packet.metadata.packet_name != "GAME_SEED"
+                    && !matches!(
+                        packet.metadata.opcode,
+                        PacketOpcode::U8(
+                            Opcode::ACCOUNT_LOGIN
+                                | Opcode::ACCOUNT_LOGIN_EXTENDED
+                                | Opcode::GAME_LOGIN
+                                | Opcode::SERVER_RELAY
+                                | Opcode::LOGIN_SEED
+                                | Opcode::PLAY_CHARACTER
+                                | Opcode::CREATE_CHARACTER_OLD
+                                | Opcode::CREATE_CHARACTER_EC
+                                | Opcode::CREATE_CHARACTER
+                                | Opcode::DELETE_CHARACTER
+                                | Opcode::CHANGE_PASSWORD
+                                | Opcode::CHARACTER_LIST
+                                | Opcode::CHARACTER_LIST_UPDATE
+                        )
+                    )
+            },
+            describe: |ctx| {
+                let mut data = Config::shared(ctx)?.game.version.to_vec();
+                // LOGIN_CONFIRM identifies the character by serial only. Preserve the
+                // selected name without recording the character list or login request.
+                if let Some(name) = ctx
+                    .get::<Inspector>()
+                    .and_then(Inspector::selected_character)
+                {
+                    data.extend(name.as_bytes());
+                }
+                Ok(data)
+            },
+            restore: |data, ctx| {
+                use super::config::{Connection, Game};
+                let Some((&version, name)) = data.split_first_chunk::<4>() else {
+                    anyhow::bail!("Missing UO version in session");
+                };
+                let name = std::str::from_utf8(name)?;
+                ctx.insert(Arc::new(Config {
+                    connection: Connection {
+                        host: String::new(),
+                        account_name: String::new(),
+                        password: String::new(),
+                        game_host: None,
+                    },
+                    game: Game {
+                        name: String::new(),
+                        version,
+                        my_ip: std::net::Ipv4Addr::UNSPECIFIED,
+                    },
+                    common: Default::default(),
+                    autoselect: Default::default(),
+                    reconnect: Default::default(),
+                    packet_lengths: Default::default(),
+                }));
+                let mut inspector = Inspector::new(Arc::new(Catalog::installed(version, false)));
+                if !name.is_empty() {
+                    inspector.select_character(name.to_owned());
+                }
+                ctx.insert(inspector);
+                Ok(())
+            },
+            ..Default::default()
+        })
+    }
+
     fn reconnect_policy(&self) -> ReconnectPolicy {
         self.policy.clone()
     }
@@ -98,17 +171,13 @@ impl NetworkPlugin for GamePlugin {
         local_cancel: &CancellationToken,
         context: Arc<RwLock<CtxMap>>,
     ) -> anyhow::Result<()> {
-        let config = Config::shared(&*context.read().await)?.clone();
-        let interval = config.common.ping_interval_secs;
-        let version = config.game.version;
-        let catalog = self
-            .catalog
-            .get_or_try_init(|| {
-                tokio::task::spawn_blocking(move || Arc::new(Catalog::installed(version)))
-            })
-            .await?;
-        let inspector = Inspector::new(catalog.clone());
-        context.write().await.insert(inspector);
+        let interval = {
+            let mut ctx = context.write().await;
+            let config = Config::shared(&ctx)?.clone();
+            let catalog = CatalogLoad::start(&mut ctx, config.game.version).clone();
+            ctx.insert(Inspector::loading(catalog));
+            config.common.ping_interval_secs
+        };
 
         ping::start(
             interval,

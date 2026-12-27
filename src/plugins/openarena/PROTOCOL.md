@@ -3,7 +3,7 @@
 From the repository root, connect to the local UDP server on port 27960.
 
 ```bash
-TENTACLI_CONFIG_DIR="$PWD/src/plugins" cargo run --no-default-features --features openarena,tui
+TENTACLI_CONFIG_DIR="$PWD/src/plugins" cargo run --no-default-features --features oa,tui
 ```
 
 For another server, copy [connection.toml](connection.toml) to

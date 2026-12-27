@@ -9,14 +9,14 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 
 use crate::client::prelude::*;
+use crate::plugins::wow::wotlk::realm::object::ObjectMap;
 use crate::plugins::wow::wotlk::realm::object::lifecycle::{
     ObjectLifecycle, ObjectLifecycleRegistry, ObjectRemovalReason, now_millis,
 };
+use crate::plugins::wow::wotlk::realm::object::names::{NameQuerySnapshot, ObjectNameRegistry};
 use crate::plugins::wow::wotlk::realm::object::types::movement::Movement;
 use crate::plugins::wow::wotlk::realm::object::types::packed_guid::PackedGuid;
 use crate::plugins::wow::wotlk::realm::object::types::update_data::{ObjectTypeMask, UpdateData};
-use crate::plugins::wow::wotlk::realm::object::names::{ObjectNameRegistry, NameQuerySnapshot};
-use crate::plugins::wow::wotlk::realm::object::ObjectMap;
 use crate::plugins::wow::wotlk::realm::object::types::update_fields::{
     ContainerField, CorpseField, DynamicObjectField, FieldValue, GameObjectField, ItemField,
     ObjectField, PlayerField, UnitField,
@@ -43,7 +43,7 @@ impl PacketHandler for Handler {
     ) -> anyhow::Result<Vec<HandlerOutput>> {
         let mut output = vec![];
 
-        if self.is_compressed {
+        if self.is_compressed && !packet.metadata.decompressed {
             // The little-endian length precedes a complete zlib stream.
             // JSON offsets start at the first byte of the expanded update.
             let Some((size, payload)) = packet.content.body.split_first_chunk::<4>() else {
@@ -393,8 +393,17 @@ impl CalculateMetadata for BlockType {
 }
 
 #[derive(
-    BinRead, BinWrite, IntoPrimitive, TryFromPrimitive, Serialize, Copy, Clone, Default, Debug,
-    PartialEq, Eq,
+    BinRead,
+    BinWrite,
+    IntoPrimitive,
+    TryFromPrimitive,
+    Serialize,
+    Copy,
+    Clone,
+    Default,
+    Debug,
+    PartialEq,
+    Eq,
 )]
 #[br(repr = i8)]
 #[bw(repr = i8)]
@@ -473,7 +482,10 @@ impl Object {
                 merge_field_map(&mut self.game_object_fields, update.game_object_fields);
             }
             ObjectTypeId::DynamicObject => {
-                merge_field_map(&mut self.dynamic_object_fields, update.dynamic_object_fields);
+                merge_field_map(
+                    &mut self.dynamic_object_fields,
+                    update.dynamic_object_fields,
+                );
             }
             ObjectTypeId::Corpse => {
                 merge_field_map(&mut self.corpse_fields, update.corpse_fields);
@@ -827,10 +839,8 @@ mod tests {
             .unit_fields
             .insert(UnitField::PetNumber, FieldValue::Integer(900));
 
-        let states = collect_name_query_states(
-            &[ObjectMutation::Values(guid, update)],
-            Some(&objects),
-        );
+        let states =
+            collect_name_query_states(&[ObjectMutation::Values(guid, update)], Some(&objects));
         assert_eq!(states.len(), 1);
 
         let mut registry = ObjectNameRegistry::default();
@@ -854,12 +864,7 @@ mod tests {
         update
             .unit_fields
             .insert(UnitField::Health, FieldValue::Integer(500));
-        apply_mutations(
-            &mut ctx,
-            vec![ObjectMutation::Values(guid, update)],
-            0,
-            200,
-        );
+        apply_mutations(&mut ctx, vec![ObjectMutation::Values(guid, update)], 0, 200);
 
         let object = &ctx.get::<ObjectMap>().unwrap()[&guid];
         assert_eq!(
@@ -885,12 +890,7 @@ mod tests {
         registry.insert(guid, ObjectLifecycle::created(100));
         ctx.insert(registry);
 
-        apply_mutations(
-            &mut ctx,
-            vec![ObjectMutation::OutOfRange(guid)],
-            0,
-            200,
-        );
+        apply_mutations(&mut ctx, vec![ObjectMutation::OutOfRange(guid)], 0, 200);
 
         assert!(!ctx.get::<ObjectMap>().unwrap().contains_key(&guid));
         let lifecycle = &ctx.get::<ObjectLifecycleRegistry>().unwrap()[&guid];
@@ -942,10 +942,7 @@ mod tests {
 
         apply_mutations(
             &mut ctx,
-            guids
-                .into_iter()
-                .map(ObjectMutation::OutOfRange)
-                .collect(),
+            guids.into_iter().map(ObjectMutation::OutOfRange).collect(),
             0,
             240,
         );
@@ -1026,23 +1023,13 @@ mod tests {
         registry.insert(guid, ObjectLifecycle::created(100));
         ctx.insert(registry);
 
-        apply_mutations(
-            &mut ctx,
-            vec![ObjectMutation::OutOfRange(guid)],
-            0,
-            200,
-        );
+        apply_mutations(&mut ctx, vec![ObjectMutation::OutOfRange(guid)], 0, 200);
 
         let mut update = UpdateData::default();
         update
             .unit_fields
             .insert(UnitField::Health, FieldValue::Integer(999));
-        apply_mutations(
-            &mut ctx,
-            vec![ObjectMutation::Values(guid, update)],
-            0,
-            300,
-        );
+        apply_mutations(&mut ctx, vec![ObjectMutation::Values(guid, update)], 0, 300);
 
         assert!(!ctx.get::<ObjectMap>().unwrap().contains_key(&guid));
         let lifecycle = &ctx.get::<ObjectLifecycleRegistry>().unwrap()[&guid];
@@ -1062,17 +1049,13 @@ mod tests {
         ctx.insert(ObjectMap::default());
         ctx.insert(ObjectLifecycleRegistry::default());
 
-        apply_mutations(
-            &mut ctx,
-            vec![ObjectMutation::OutOfRange(guid)],
-            0,
-            500,
-        );
+        apply_mutations(&mut ctx, vec![ObjectMutation::OutOfRange(guid)], 0, 500);
 
         assert!(!ctx.get::<ObjectMap>().unwrap().contains_key(&guid));
-        assert!(!ctx
-            .get::<ObjectLifecycleRegistry>()
-            .unwrap()
-            .contains_key(&guid));
+        assert!(
+            !ctx.get::<ObjectLifecycleRegistry>()
+                .unwrap()
+                .contains_key(&guid)
+        );
     }
 }

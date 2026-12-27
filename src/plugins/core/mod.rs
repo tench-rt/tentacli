@@ -18,7 +18,7 @@ impl CorePlugin for Core {
         _: Arc<RwLock<CtxMap>>,
     ) -> anyhow::Result<Vec<Task>> {
         let handle_requests = tokio::spawn(async move {
-            let mut ordered_rx = OrderedReceiver::new(broadcast_rx.clone());
+            let mut ordered_rx = OrderedReceiver::new(broadcast_rx);
             loop {
                 tokio::select! {
                     biased;

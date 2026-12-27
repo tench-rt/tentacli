@@ -49,6 +49,10 @@ struct Session {
 
 impl Session {
     async fn start(configure: impl FnOnce(&mut Config)) -> Self {
+        Self::start_with_context(CtxMap::default(), configure).await
+    }
+
+    async fn start_with_context(context: CtxMap, configure: impl FnOnce(&mut Config)) -> Self {
         let login = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let game = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut config: Config =
@@ -61,7 +65,7 @@ impl Session {
         config.common.ping_interval_secs = 1;
         configure(&mut config);
 
-        let ctx = Arc::new(RwLock::new(CtxMap::default()));
+        let ctx = Arc::new(RwLock::new(context));
         let cancel = CancellationToken::new();
         let (output, events) = async_broadcast::broadcast(128);
         let mut tasks = vec![];
@@ -680,6 +684,106 @@ async fn uo_creation_is_opt_in_and_requires_an_empty_character_list() {
             }
             session.stop().await;
         }
+    })
+    .await
+    .unwrap();
+}
+
+#[cfg(all(feature = "recording", feature = "replay"))]
+#[tokio::test]
+async fn uo_replay_restores_the_selected_character_without_authentication() {
+    use tentacli::plugins::recording::{Recorder, Settings};
+    use tentacli::plugins::replay::{Input, Replay};
+    use tentacli::plugins::session::{BEGIN, INCOMING, decode_incoming, ten};
+
+    timeout(WAIT, async {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("uo.ten");
+        let (recorder, worker) = Recorder::start(Settings::default(), None).unwrap();
+        let mut ctx = CtxMap::default();
+        ctx.insert(recorder.clone());
+        let mut live =
+            Session::start_with_context(ctx, |config| config.common.ping_interval_secs = 60).await;
+        let mut world = live.enter_game(false).await;
+        world.write_all(CHARACTER_LIST).await.unwrap();
+        let mut play = [0; 73];
+        world.read_exact(&mut play).await.unwrap();
+        assert_eq!(play[0], Opcode::PLAY_CHARACTER);
+        world.write_all(CONFIRM_AND_COMPLETE).await.unwrap();
+        live.until(game::PLUGIN_LABEL, |out| {
+            matches!(out, HandlerOutput::Packets(batch) if batch.iter().any(|packet|
+                packet.metadata.packet_name=="LOGIN_COMPLETE"))
+        })
+        .await;
+        let expected = live
+            .packets
+            .iter()
+            .filter(|p| {
+                matches!(
+                    p.metadata.packet_name.as_str(),
+                    "LOGIN_CONFIRM" | "LOGIN_COMPLETE"
+                )
+            })
+            .map(|p| serde_json::to_value(p).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(expected.len(), 2);
+        assert!(
+            expected[0]["content"]["json"]
+                .as_str()
+                .unwrap()
+                .contains("Scout")
+        );
+        recorder.save(path.clone()).await.unwrap();
+        live.stop().await;
+        recorder.finish(worker).await.unwrap();
+
+        let mut file = ten::Reader::open(std::fs::File::open(&path).unwrap()).unwrap();
+        let mut names = Vec::new();
+        for index in 0..file.index().len() {
+            for row in file.read_block(index).unwrap().records() {
+                for secret in [SECRET.as_bytes(), b"tester", &RELAY_KEY, b"Mage"] {
+                    assert!(!row.data.windows(secret.len()).any(|part| part == secret));
+                }
+                match row.tag {
+                    BEGIN => assert!(row.data.starts_with(b"uo-game\0")),
+                    INCOMING => names.push(decode_incoming(row.data).unwrap().metadata.packet_name),
+                    _ => panic!("Unexpected login traffic"),
+                }
+            }
+        }
+        assert_eq!(names, ["LOGIN_CONFIRM", "LOGIN_COMPLETE"]);
+
+        let (tx, mut rx) = async_broadcast::broadcast(16);
+        let mut offline = CtxMap::new();
+        offline.insert(Input {
+            path: Some(path),
+            realtime: Some(false),
+        });
+        let context = Arc::new(RwLock::new(offline));
+        let tasks = Replay
+            .get_tasks(
+                rx.clone(),
+                Arc::default(),
+                CancellationToken::new(),
+                context.clone(),
+            )
+            .unwrap();
+        drop(tx);
+        let mut actual = Vec::new();
+        while let Ok(out) = rx.recv().await {
+            for output in out.outputs.iter() {
+                if let HandlerOutput::Packets(batch) = output {
+                    actual.extend(batch.iter().map(|p| serde_json::to_value(p).unwrap()));
+                }
+            }
+        }
+        for task in tasks {
+            task.await.unwrap().unwrap();
+        }
+        assert_eq!(actual, expected);
+        let source = game::Processors.object_source().unwrap();
+        let player = (source.inspect)(&*context.read().await, 42).unwrap();
+        assert_eq!(player["name"], "Scout");
     })
     .await
     .unwrap();

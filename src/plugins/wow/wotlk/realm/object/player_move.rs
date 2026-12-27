@@ -5,10 +5,10 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 
 use crate::client::prelude::*;
+use crate::plugins::wow::wotlk::realm::object::ObjectMap;
 use crate::plugins::wow::wotlk::realm::object::lifecycle::{ObjectLifecycleRegistry, now_millis};
 use crate::plugins::wow::wotlk::realm::object::types::movement::{Movement, MovementInfo};
 use crate::plugins::wow::wotlk::realm::object::types::packed_guid::PackedGuid;
-use crate::plugins::wow::wotlk::realm::object::ObjectMap;
 
 #[derive(Packet, BinRead, Serialize, FieldsMetadata)]
 #[br(little)]
@@ -130,9 +130,7 @@ mod tests {
                 },
                 direction: 1.5,
             },
-            taxi_info: None,
-            fall_time: 0,
-            jump_info: None,
+            ..Default::default()
         };
 
         apply_player_movement(&mut ctx, guid, movement_info, 250);

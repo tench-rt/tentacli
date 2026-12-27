@@ -31,3 +31,9 @@ max_invalid_proof_retries = 3
 max_already_online_retries = 3
 db_busy_delay_secs = 60
 initialization_timeout_secs = 30
+
+[recording]
+# Include this first game packet on each connection. Authentication stays private.
+start_at = "SMSG_LOGIN_VERIFY_WORLD"
+# Skip named opcodes. Keep state updates and delta bases for offline replay.
+exclude = []

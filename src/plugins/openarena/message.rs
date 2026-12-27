@@ -29,6 +29,9 @@ impl PacketHandler for Handler {
         let (message, mut data) = parse(packet, &mut session)?;
         let rejection = message.prepare(&mut session, &mut data).await;
         packet.set_json(data.to_string());
+        if session.phase == super::Phase::Replay {
+            return Ok(vec![HandlerOutput::Requests(vec![session.update()])]);
+        }
         if let Some(reason) = rejection? {
             return Ok(session.reject(reason));
         }
@@ -73,28 +76,41 @@ impl MessageState {
         // The checksum feed follows the baselines. Only now can the first
         // packet use the same local map details as subsequent snapshots.
         game.annotate_map(data, session.snapshots.back().map(Arc::as_ref));
-        if let Some(command) = command {
+        if let Some(command) = command
+            && session.phase != super::Phase::Replay
+        {
             session.queue(command)?;
         }
         Ok(None)
     }
 }
 
-fn parse(packet: &mut Packet, session: &mut Session) -> Result<(MessageState, Value)> {
-    ensure!(packet.content.body.len() > 4, "Missing OpenArena payload");
-    let (header, payload) = packet.content.body.split_at_mut(4);
-    let seq = u32::from_le_bytes(header.try_into()?);
+// Store a channel-independent message. Legacy datagrams refer to a command
+// acknowledged on this connection, which won't be in the offline session.
+pub fn normalize(body: &mut [u8], session: &Session) -> Result<()> {
+    ensure!(body.len() > 4, "Missing OpenArena payload");
     if session.config.game.legacy {
+        let (header, payload) = body.split_at_mut(4);
+        let seq = u32::from_le_bytes(header.try_into()?);
         let ack = Reader::new(payload).peek_bits(32)?;
         let command = session.acknowledged(ack)?;
         apply_mask(payload, 4, session.challenge ^ seq, command);
     }
+    Ok(())
+}
+
+fn parse(packet: &mut Packet, session: &mut Session) -> Result<(MessageState, Value)> {
+    normalize(&mut packet.content.body, session)?;
+    let (header, payload) = packet.content.body.split_at_mut(4);
+    let seq = u32::from_le_bytes(header.try_into()?);
     let mut d = Decoder::new(payload);
     d.offsets
         .bytes
         .insert("sequence".into(), MetadataValue { offset: 0, size: 4 });
     let ack = d.number("reliable_ack", 32)?;
-    session.acknowledged(ack)?;
+    if session.phase != super::Phase::Replay {
+        session.acknowledged(ack)?;
+    }
     ensure!(ack >= session.client_ack, "Stale reliable acknowledgement");
     session.client_ack = ack;
     session.incoming = seq;

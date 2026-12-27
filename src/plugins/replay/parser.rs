@@ -1,113 +1,147 @@
 use std::collections::HashSet;
 use std::fs::File;
 
-use anyhow::Result;
-use chrono::{NaiveDateTime, TimeZone, Utc};
+use anyhow::{Result, ensure};
+use chrono::{Local, NaiveDateTime, TimeZone};
 use memchr::memchr;
 use memchr::memmem::find;
-use memmap2::Mmap;
+use std::io::{BufRead, BufReader, Read};
 
 pub struct WorldLogReader {
-    mmap: Mmap,
-    offset: usize,
+    input: BufReader<File>,
+    block: Vec<u8>,
+    next_header: Vec<u8>,
     opcode_filter: Vec<Vec<u8>>,
     dedup_enabled: bool,
     payload_buffer: Vec<u8>,
-    current_timestamp: Option<i64>,
+    current_second: Option<i64>,
     seen_in_second: HashSet<u64>,
 }
 
 pub struct LogPacket {
-    pub timestamp: Option<i64>,
+    pub timestamp_ms: Option<i64>,
+    pub outgoing: bool,
     pub opcode: u16,
     pub payload: Vec<u8>,
+}
+
+impl LogPacket {
+    pub fn into_packet(self) -> crate::client::prelude::Packet {
+        use crate::client::prelude::{Packet, PacketType};
+        use crate::plugins::wow::wotlk::opcodes::Opcode;
+
+        let mut packet = Packet::default();
+        if self.outgoing {
+            packet.set_type(PacketType::Outgoing);
+            packet.set_opcode(u32::from(self.opcode).into());
+            packet.set_packet_size(self.payload.len() + 6);
+        } else {
+            packet.set_opcode(self.opcode.into());
+            packet.set_packet_size(
+                self.payload.len() + 4 + usize::from(self.payload.len() + 2 >= 0x8000),
+            );
+            // Some World.log exporters keep the compressed opcode after expanding
+            // the body. Byte 4 then holds the first update type (0..=5), which
+            // cannot be the first byte of a zlib stream (low nibble 8).
+            if self.opcode == Opcode::SMSG_COMPRESSED_UPDATE_OBJECT
+                && self.payload.get(4).is_some_and(|kind| *kind <= 5)
+            {
+                packet.metadata.decompressed = true;
+            }
+        }
+        packet.set_packet_name(Opcode::get_opcode_name(self.opcode.into()).unwrap_or_default());
+        packet.set_body(self.payload);
+        packet
+    }
 }
 
 impl WorldLogReader {
     pub fn open(path: &str, opcode_filter: &[String], dedup_enabled: bool) -> Result<Self> {
         let file = File::open(path)?;
-        let mmap = unsafe { Mmap::map(&file)? };
 
         Ok(Self {
-            mmap,
-            offset: 0,
+            input: BufReader::with_capacity(64 * 1024, file),
+            block: Vec::new(),
+            next_header: Vec::new(),
             opcode_filter: opcode_filter
                 .iter()
                 .map(|opcode| opcode.as_bytes().to_vec())
                 .collect(),
             dedup_enabled,
             payload_buffer: Vec::new(),
-            current_timestamp: None,
+            current_second: None,
             seen_in_second: HashSet::new(),
         })
     }
 
-    pub fn next_packet(&mut self) -> Option<LogPacket> {
+    // A long WoW header allows a 23-bit payload. Leave room for the text
+    // hex dump, line breaks and log headers, even on a corrupt/truncated log.
+    fn read_entry(&mut self) -> Result<bool> {
+        const MAX_ENTRY: usize = 32 * 1024 * 1024;
+        self.block.clear();
+        self.block.append(&mut self.next_header);
         loop {
-            if self.offset >= self.mmap.len() {
-                return None;
+            let at = self.block.len();
+            let n = (&mut self.input)
+                .take((MAX_ENTRY + 1 - at) as u64)
+                .read_until(b'\n', &mut self.block)?;
+            ensure!(
+                self.block.len() <= MAX_ENTRY,
+                "World.log entry exceeds 32 MiB"
+            );
+            if n == 0 {
+                return Ok(at != 0);
             }
-
-            let entry_start_offset = self.offset;
-            let next_entry_start_offset = find_next_entry_start(&self.mmap, entry_start_offset + 1)
-                .unwrap_or(self.mmap.len());
-
-            let block = &self.mmap[entry_start_offset..next_entry_start_offset];
-
-            let (opcode_name_bytes, opcode_code) = match Self::extract_opcode(block) {
-                Some(value) => value,
-                None => {
-                    self.offset = next_entry_start_offset;
-                    continue;
-                }
-            };
-
-            if !self.opcode_filter.is_empty()
-                && !self
-                    .opcode_filter
-                    .iter()
-                    .any(|filter| filter.as_slice() == opcode_name_bytes)
-            {
-                self.offset = next_entry_start_offset;
-                continue;
+            if at > 0 && is_timestamp(&self.block[at..]) {
+                self.next_header.extend_from_slice(&self.block[at..]);
+                self.block.truncate(at);
+                return Ok(true);
             }
-
-            if !Self::extract_bytes(block, &mut self.payload_buffer) {
-                self.offset = next_entry_start_offset;
-                continue;
-            }
-
-            let timestamp = Self::extract_timestamp(block);
-
-            if self.dedup_enabled {
-                let should_keep = match timestamp {
-                    Some(ts) => {
-                        if self.current_timestamp != Some(ts) {
-                            self.current_timestamp = Some(ts);
-                            self.seen_in_second.clear();
-                        }
-
-                        let signature =
-                            dedup_signature_fnv1a(ts, opcode_code, &self.payload_buffer);
-                        self.seen_in_second.insert(signature)
-                    }
-                    None => true,
-                };
-
-                if !should_keep {
-                    self.offset = next_entry_start_offset;
-                    continue;
-                }
-            }
-
-            self.offset = next_entry_start_offset;
-
-            return Some(LogPacket {
-                timestamp,
-                opcode: opcode_code,
-                payload: std::mem::take(&mut self.payload_buffer),
-            });
         }
+    }
+
+    pub fn next_packet(&mut self) -> Result<Option<LogPacket>> {
+        while self.read_entry()? {
+            let block = &self.block;
+            let Some((opcode_name, opcode)) = Self::extract_opcode(block) else {
+                continue;
+            };
+            if !self.opcode_filter.is_empty()
+                && !self.opcode_filter.iter().any(|name| name == opcode_name)
+            {
+                continue;
+            }
+            if !Self::extract_bytes(block, &mut self.payload_buffer) {
+                continue;
+            }
+
+            // Some servers send CMSG_MOVE_SET_FLY to clients. Use opcode
+            // prefixes only for logs that omit the sender line.
+            let outgoing = find(block, b"\nCLIENT:").is_some()
+                || (opcode_name.starts_with(b"CMSG_") && find(block, b"\nSERVER:").is_none());
+            let timestamp_ms = Self::extract_timestamp(block);
+            if self.dedup_enabled
+                && let Some(ms) = timestamp_ms
+            {
+                let second = ms.div_euclid(1000);
+                if self.current_second != Some(second) {
+                    self.current_second = Some(second);
+                    self.seen_in_second.clear();
+                }
+                let signature = dedup_signature_fnv1a(outgoing, opcode, &self.payload_buffer);
+                if !self.seen_in_second.insert(signature) {
+                    continue;
+                }
+            }
+
+            return Ok(Some(LogPacket {
+                timestamp_ms,
+                opcode,
+                outgoing,
+                payload: std::mem::take(&mut self.payload_buffer),
+            }));
+        }
+        Ok(None)
     }
 
     #[inline]
@@ -199,41 +233,35 @@ impl WorldLogReader {
         }
 
         let ts_str = std::str::from_utf8(ts_bytes).ok()?;
-        let naive = NaiveDateTime::parse_from_str(ts_str, "%Y-%m-%d %H:%M:%S").ok()?;
+        let naive = NaiveDateTime::parse_from_str(ts_str, "%Y-%m-%d %H:%M:%S%.f").ok()?;
 
-        Some(Utc.from_utc_datetime(&naive).timestamp())
+        // World.log records local wall time without a zone.
+        Some(
+            Local
+                .from_local_datetime(&naive)
+                .earliest()?
+                .timestamp_millis(),
+        )
     }
 }
 
 #[inline]
-fn find_next_entry_start(haystack: &[u8], search_from: usize) -> Option<usize> {
-    let slice = &haystack[search_from..];
-
-    for i in 0..slice.len().saturating_sub(19) {
-        if slice[i].is_ascii_digit()
-            && &slice[i + 4..i + 5] == b"-"
-            && &slice[i + 7..i + 8] == b"-"
-            && &slice[i + 10..i + 11] == b" "
-            && &slice[i + 13..i + 14] == b":"
-            && &slice[i + 16..i + 17] == b":"
-        {
-            return Some(search_from + i);
-        }
-    }
-    None
+fn is_timestamp(line: &[u8]) -> bool {
+    line.len() >= 19
+        && line[0].is_ascii_digit()
+        && line[4] == b'-'
+        && line[7] == b'-'
+        && line[10] == b' '
+        && line[13] == b':'
+        && line[16] == b':'
 }
 
 #[inline]
-fn dedup_signature_fnv1a(timestamp: i64, opcode_code: u16, payload: &[u8]) -> u64 {
+fn dedup_signature_fnv1a(outgoing: bool, opcode_code: u16, payload: &[u8]) -> u64 {
     const FNV_OFFSET_BASIS: u64 = 14695981039346656037;
     const FNV_PRIME: u64 = 1099511628211;
 
-    let mut hash: u64 = FNV_OFFSET_BASIS;
-
-    for byte in timestamp.to_le_bytes() {
-        hash ^= byte as u64;
-        hash = hash.wrapping_mul(FNV_PRIME);
-    }
+    let mut hash = (FNV_OFFSET_BASIS ^ u64::from(outgoing)).wrapping_mul(FNV_PRIME);
 
     for byte in opcode_code.to_le_bytes() {
         hash ^= byte as u64;

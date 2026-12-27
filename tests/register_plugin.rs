@@ -107,6 +107,7 @@ fn registered_network_plugin_is_constructed_and_has_bound_processor() {
 
     let plugin = (network_loader.load)();
     assert_eq!(plugin.label(), "macro-hygiene-external-network");
+    assert!(plugin.session_profile().is_none());
 
     let processors = plugin.get_processors();
     assert_eq!(processors.len(), 1, "one processor should be bound by label");

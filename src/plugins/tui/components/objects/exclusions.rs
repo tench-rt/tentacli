@@ -46,15 +46,23 @@ impl Exclusions {
     }
 
     fn hides_event(&self, label: ServerLabel, event: &Activity) -> bool {
+        self.hides_participants(label, &event.objects, event.object_types)
+    }
+
+    pub fn hides_participants(
+        &self,
+        label: ServerLabel,
+        ids: &[u64],
+        types: &[impl AsRef<str>],
+    ) -> bool {
         (!self.objects.is_empty()
-            && event
-                .objects
+            && ids
                 .iter()
                 .any(|&id| self.objects.contains_key(&(label, id))))
             || self
                 .types
                 .get(label)
-                .is_some_and(|kinds| event.object_types.iter().any(|&kind| kinds.contains(kind)))
+                .is_some_and(|kinds| types.iter().any(|kind| kinds.contains(kind.as_ref())))
     }
 
     pub fn entries(&self) -> impl Iterator<Item = (ServerLabel, Option<u64>, &str, &str)> {

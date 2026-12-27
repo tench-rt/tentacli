@@ -6,6 +6,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::client::prelude::*;
 use crate::plugins::uo::config::{Config, Reconnect};
+use crate::plugins::uo::inspection::CatalogLoad;
 use crate::plugins::uo::network::{PacketReader, PacketSerializer};
 use crate::plugins::uo::opcodes::Opcode;
 
@@ -63,7 +64,10 @@ impl NetworkPlugin for LoginPlugin {
         _: &CancellationToken,
         context: Arc<RwLock<CtxMap>>,
     ) -> anyhow::Result<()> {
-        context.write().await.insert(self.config()?.clone());
+        let config = self.config()?;
+        let mut ctx = context.write().await;
+        CatalogLoad::start(&mut ctx, config.game.version);
+        ctx.insert(config.clone());
         Ok(())
     }
 

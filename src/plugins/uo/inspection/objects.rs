@@ -287,6 +287,11 @@ impl Objects {
         Some(state)
     }
 
+    #[cfg(any(feature = "recording", feature = "replay"))]
+    pub fn selected_character(&self) -> Option<&str> {
+        self.selected_name.as_deref()
+    }
+
     pub fn select_character(&mut self, name: String) {
         self.selected_name = Some(name.into());
     }
