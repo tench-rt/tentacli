@@ -47,10 +47,7 @@ impl PacketHandler for Handler {
         let config = Config::shared(&*context.read().await)?.clone();
         crate::plugins::uo::protocol::inspect_incoming(packet, &config)?;
 
-        let changes = {
-            let ctx = context.read().await;
-            Inspector::annotate_incoming(&ctx, packet, &config)?
-        };
+        let changes = Inspector::annotate_incoming(&context, packet, &config).await?;
 
         let Some(changes) = changes else {
             return Ok(vec![]);

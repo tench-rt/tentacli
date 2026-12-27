@@ -15,7 +15,6 @@ use crate::client::prelude::*;
 use crate::client::{PluginLoader, SharedContext};
 use crate::events_runtime;
 use crate::plugins::tui::components::app::events::ClearFilter;
-use crate::plugins::tui::components::log_viewer::Link;
 use crate::plugins::tui::events::traits::{
     EventHandler, EventSystem, EventsRuntime, WithEventSystem,
 };
@@ -78,7 +77,6 @@ pub struct Objects {
     exclusions: Arc<Exclusions>,
     show_excluded: bool,
     excluded_index: usize,
-    activity_count: usize,
     current: usize,
     filter: Option<Key>,
     focus_id: Option<Key>,
@@ -115,21 +113,16 @@ impl Objects {
     }
 
     pub fn record(&mut self, label: ServerLabel, time: &str, event: &Activity) {
-        self.activity_count += 1;
-        let Some(event) = self.exclusions.visible_event(label, event) else {
-            return;
-        };
         for pin in &mut self.pins {
             if pin.key.0 == label && event.objects.contains(&pin.key.1) {
-                pin.record(time, event);
+                pin.record(time, event, &self.exclusions);
             }
         }
     }
 
-    pub fn refilter_events(&mut self, links: &[Link]) {
-        let links = &links[..self.activity_count.min(links.len())];
+    pub fn refilter_events(&mut self) {
         for pin in &mut self.pins {
-            pin.refilter(links, &self.exclusions);
+            pin.refilter(&self.exclusions);
         }
     }
 
@@ -338,7 +331,6 @@ impl Objects {
                 state,
                 temporary,
                 self.activity_sources.contains(key.0),
-                self.activity_count,
             );
             if self.exclusions.hides(key, &pin.kind) {
                 return;

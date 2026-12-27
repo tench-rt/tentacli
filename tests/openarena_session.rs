@@ -1,4 +1,4 @@
-#![cfg(feature = "openarena")]
+#![cfg(feature = "oa")]
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,7 +20,11 @@ struct Client {
 
 impl Client {
     fn start(cfg: Config) -> Self {
-        let context = Arc::new(RwLock::new(CtxMap::default()));
+        Self::start_with_context(cfg, CtxMap::default())
+    }
+
+    fn start_with_context(cfg: Config, ctx: CtxMap) -> Self {
+        let context = Arc::new(RwLock::new(ctx));
         let cancel = CancellationToken::new();
         let (output, events) = async_broadcast::broadcast(128);
         let (tx, rx) = mpsc::channel(16);
@@ -238,6 +242,17 @@ async fn openarena_udp_session_tracks_zero_slot_and_releases_it_on_shutdown() ->
     let mut cfg: Config = toml::from_str(include_str!("../src/plugins/openarena/connection.toml"))?;
     cfg.connection.host = server.local_addr()?.to_string();
     let guid = cfg.connection.guid.clone();
+    #[cfg(feature = "recording")]
+    let (recorder, worker, dir, mut client) = {
+        use tentacli::plugins::recording::{RecordTo, Recorder, Settings};
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("arena.ten");
+        let (recorder, worker) = Recorder::start(Settings::default(), Some(RecordTo(Some(path))))?;
+        let mut ctx = CtxMap::new();
+        ctx.insert(recorder.clone());
+        (recorder, worker, dir, Client::start_with_context(cfg, ctx))
+    };
+    #[cfg(not(feature = "recording"))]
     let mut client = Client::start(cfg);
     let mut buffer = [0; 512];
     let (len, peer) = timeout(Duration::from_secs(3), server.recv_from(&mut buffer)).await??;
@@ -304,6 +319,28 @@ async fn openarena_udp_session_tracks_zero_slot_and_releases_it_on_shutdown() ->
     let final_packet = recv(&server).await?;
     assert_eq!(&final_packet[..4], &6u32.to_le_bytes());
     assert_eq!(&final_packet[6..], DISCONNECT);
+    #[cfg(feature = "recording")]
+    {
+        use tentacli::plugins::session;
+        recorder.finish(worker).await?;
+        let path = dir.path().join("arena.ten");
+        let mut file = session::ten::Reader::open(std::fs::File::open(&path)?)?;
+        let mut tags = Vec::new();
+        for index in 0..file.index().len() {
+            for row in file.read_block(index)?.records() {
+                assert!(!row.data.windows(guid.len()).any(|s| s == guid.as_bytes()));
+                tags.push(row.tag);
+            }
+        }
+        let mut expected = vec![session::BEGIN];
+        for _ in 0..4 {
+            expected.extend([session::INCOMING, session::OUTGOING]);
+        }
+        expected.push(session::END);
+        assert_eq!(tags, expected);
+        #[cfg(feature = "replay")]
+        check_replay(path).await?;
+    }
     Ok(())
 }
 
@@ -392,4 +429,51 @@ async fn observe(client: &mut Client) -> Result<()> {
             return Ok(());
         }
     }
+}
+
+#[cfg(all(feature = "recording", feature = "replay"))]
+async fn check_replay(path: std::path::PathBuf) -> Result<()> {
+    use tentacli::plugins::replay::{Input, Replay};
+    let (output, mut rx) = async_broadcast::broadcast(16);
+    let cancel = CancellationToken::new();
+    let mut ctx = CtxMap::new();
+    ctx.insert(Input {
+        path: Some(path),
+        realtime: Some(false),
+    });
+    let context = Arc::new(RwLock::new(ctx));
+    let tasks = Replay.get_tasks(rx.clone(), Arc::default(), cancel.clone(), context.clone())?;
+    drop(output);
+    let mut states = Vec::new();
+    let mut sent = 0;
+    while let Ok(event) = timeout(Duration::from_secs(5), rx.recv()).await? {
+        for out in event.outputs.iter() {
+            match out {
+                HandlerOutput::Packets(batch) => {
+                    for p in batch {
+                        if p.metadata.packet_type == PacketType::Outgoing {
+                            sent += 1;
+                            continue;
+                        }
+                        let data = check_offsets(p)?;
+                        if let Some(snapshot) = data.get("snapshot") {
+                            states.push(snapshot["entities"][0]["change"].clone());
+                        }
+                    }
+                }
+                HandlerOutput::Messages(ms) => {
+                    assert!(!ms.iter().any(|m| m.msg_type == MsgType::Error), "{ms:?}")
+                }
+                _ => {}
+            }
+        }
+    }
+    for task in tasks {
+        task.await??;
+    }
+    assert_eq!(states, ["ADD", "UPDATE", "REMOVE"]);
+    assert_eq!(sent, 4);
+    let source = Processors.object_source().unwrap();
+    assert!((source.list)(&*context.read().await).is_empty());
+    Ok(())
 }

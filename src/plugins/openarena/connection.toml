@@ -48,3 +48,9 @@ on_missing = "random"
 # map = "oa_dm3"
 # nickname = "Angelyss"
 # on_missing = "random"
+
+[recording]
+# Include this first game packet on each connection. Authentication stays private.
+start_at = "SVC_GAMESTATE"
+# Skip named opcodes. Keep state updates and delta bases for offline replay.
+exclude = []

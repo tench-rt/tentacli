@@ -1,5 +1,4 @@
 use ratatui::prelude::{Line, Span, Style, Stylize};
-use serde_json::Value;
 
 use super::matches::Matches;
 use crate::client::ObjectSource;
@@ -9,96 +8,13 @@ use crate::plugins::tui::theme::{
     object_style,
 };
 
-pub fn format_value(value: &Value, indent: usize) -> String {
-    let pad = "  ".repeat(indent);
-
-    match value {
-        Value::Object(map) => {
-            if map.is_empty() {
-                return "{}".to_string();
-            }
-
-            let mut out = String::from("{\n");
-            let len = map.len();
-
-            for (i, (k, v)) in map.iter().enumerate() {
-                out.push_str(&format!(
-                    "{}  \"{}\": {}",
-                    pad,
-                    k,
-                    format_value(v, indent + 1)
-                ));
-                if i + 1 < len {
-                    out.push(',');
-                }
-                out.push('\n');
-            }
-
-            out.push_str(&format!("{pad}}}"));
-            out
-        }
-
-        Value::Array(arr) => {
-            if arr.is_empty() {
-                return "[]".to_string();
-            }
-
-            if arr.iter().all(|v| v.is_number() || v.is_boolean()) {
-                format_array(arr, indent)
-            } else {
-                let mut out = String::from("[\n");
-                let len = arr.len();
-
-                for (i, v) in arr.iter().enumerate() {
-                    out.push_str(&format!("{}  {}", pad, format_value(v, indent + 1)));
-                    if i + 1 < len {
-                        out.push(',');
-                    }
-                    out.push('\n');
-                }
-
-                out.push_str(&format!("{pad}]"));
-                out
-            }
-        }
-
-        _ => serde_json::to_string(value).unwrap_or_default(),
-    }
-}
-
-fn format_array(arr: &[Value], indent: usize) -> String {
-    const PER_LINE: usize = 8;
-
-    let pad = "  ".repeat(indent);
-    let mut out = String::from("[\n");
-
-    for (i, chunk) in arr.chunks(PER_LINE).enumerate() {
-        out.push_str(&format!(
-            "{}  {}",
-            pad,
-            chunk
-                .iter()
-                .map(|v| v.to_string())
-                .collect::<Vec<_>>()
-                .join(", ")
-        ));
-
-        if i + 1 < arr.len().div_ceil(PER_LINE) {
-            out.push(',');
-        }
-        out.push('\n');
-    }
-
-    out.push_str(&format!("{pad}]"));
-    out
-}
-
 pub fn json_with_highlight<'a>(
     json: &'a str,
     highlight: Option<ValueSpan>,
     source: Option<ObjectSource>,
     matches: &Matches,
     in_match: bool,
+    max_lines: usize,
 ) -> (Vec<Line<'a>>, Option<(usize, usize)>) {
     let mut lines = Vec::new();
     let mut first = None;
@@ -134,7 +50,7 @@ pub fn json_with_highlight<'a>(
     let mut fields = matches.fields.iter().peekable();
     let mut records = matches.records.iter().peekable();
     let mut start = 0;
-    for (index, line) in json.lines().enumerate() {
+    for (index, line) in json.lines().take(max_lines).enumerate() {
         let end = start + line.len();
         if selection.start < end && selection.end > start {
             first.get_or_insert(index);

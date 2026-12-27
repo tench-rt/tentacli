@@ -603,7 +603,7 @@ async fn excluding_a_type_covers_later_arrivals_and_preserves_individual_rules()
     assert!(objects.exclusions.is_empty() && !objects.show_excluded);
 }
 
-#[cfg(feature = "openarena")]
+#[cfg(feature = "oa")]
 impl Objects {
     pub fn test_source(&mut self, label: ServerLabel, source: ObjectSource) {
         self.sources.insert(label, source);

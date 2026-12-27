@@ -14,12 +14,13 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use serde_json::{Map, Value};
+use tokio::sync::RwLock;
 
 use crate::client::{CtxMap, MetadataValue, ObjectSource, Packet};
 use crate::plugins::uo::config::Config;
 use crate::plugins::uo::opcodes::Opcode;
 
-pub use catalog::Catalog;
+pub use catalog::{Catalog, CatalogLoad};
 use objects::{ObjectChanges, Objects};
 
 /// Combines the session's last known objects with shared client data for JSON labels.
@@ -27,6 +28,7 @@ use objects::{ObjectChanges, Objects};
 pub struct Inspector {
     objects: Objects,
     catalog: Arc<Catalog>,
+    loading: Option<CatalogLoad>,
 }
 
 impl Inspector {
@@ -60,27 +62,48 @@ impl Inspector {
             },
             list: |ctx| {
                 ctx.get::<Self>()
-                    .map(|s| s.objects.list(&s.catalog))
+                    .map(|s| s.objects.list(s.catalog()))
                     .unwrap_or_default()
             },
             inspect: |ctx, id| {
                 let inspector = ctx.get::<Self>()?;
                 inspector
                     .objects
-                    .inspect(id.try_into().ok()?, &inspector.catalog)
+                    .inspect(id.try_into().ok()?, inspector.catalog())
             },
         }
     }
 
+    #[cfg(any(test, feature = "recording", feature = "replay"))]
     pub fn new(catalog: Arc<Catalog>) -> Self {
         Self {
             objects: Objects::default(),
             catalog,
+            loading: None,
         }
+    }
+
+    pub fn loading(catalog: CatalogLoad) -> Self {
+        Self {
+            loading: Some(catalog),
+            ..Self::default()
+        }
+    }
+
+    fn catalog(&self) -> &Catalog {
+        self.loading
+            .as_ref()
+            .and_then(CatalogLoad::get)
+            .unwrap_or(&self.catalog)
     }
 
     pub fn next_query(&mut self, config: &Config) -> anyhow::Result<Option<Packet>> {
         self.objects.next_query(config)
+    }
+
+    #[cfg(any(feature = "recording", feature = "replay"))]
+    pub fn selected_character(&self) -> Option<&str> {
+        self.objects.selected_character()
     }
 
     pub fn select_character(&mut self, name: String) {
@@ -91,19 +114,35 @@ impl Inspector {
         self.objects.apply(changes);
     }
 
-    pub fn annotate_incoming(
-        ctx: &CtxMap,
+    pub async fn annotate_incoming(
+        context: &RwLock<CtxMap>,
         packet: &mut Packet,
         config: &Config,
     ) -> anyhow::Result<Option<ObjectChanges>> {
-        if let Some(inspector) = ctx.get::<Self>() {
-            return inspector.annotate(packet, config);
-        }
-
-        // The login connection can receive game packets before a world exists.
-        // Decode their labels without retaining objects or queuing queries.
-        Self::default().annotate(packet, config)?;
-        Ok(None)
+        let opcode = u8::try_from(&packet.metadata.opcode)?;
+        let pending = {
+            let ctx = context.read().await;
+            let Some(inspector) = ctx.get::<Self>() else {
+                // The login connection can receive game packets before a world exists.
+                // Decode their labels without retaining objects or queuing queries.
+                Self::default().annotate(packet, config)?;
+                return Ok(None);
+            };
+            let Some(pending) = inspector
+                .loading
+                .as_ref()
+                .and_then(|load| load.pending(packet, opcode))
+            else {
+                return inspector.annotate(packet, config);
+            };
+            pending
+        };
+        pending.await;
+        let ctx = context.read().await;
+        let Some(inspector) = ctx.get::<Self>() else {
+            return Ok(None);
+        };
+        inspector.annotate(packet, config)
     }
 
     pub fn annotate(
@@ -133,7 +172,7 @@ impl Inspector {
             offsets: &mut packet.metadata.offsets_info,
             bits: &mut packet.metadata.bit_ranges,
             prefix: String::new(),
-            catalog: &self.catalog,
+            catalog: self.catalog(),
         };
         row.colors();
         labels::packet(&mut row, opcode);
@@ -254,7 +293,7 @@ impl View<'_> {
         if let Some(id) = self.number(key)
             && let Some(text) = self
                 .catalog
-                .cliloc
+                .cliloc()
                 .format(id, self.text(args).unwrap_or_default())
         {
             self.add(key, label, text);

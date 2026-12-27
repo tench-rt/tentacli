@@ -36,3 +36,9 @@ initialization_timeout_secs = 30
 # A value of 0 means the packet has a two-byte length after the opcode.
 # [packet_lengths]
 # "0xFA" = 4
+
+[recording]
+# Include this first game packet on each connection. Authentication stays private.
+start_at = "LOGIN_CONFIRM"
+# Skip named opcodes. Keep state updates and delta bases for offline replay.
+exclude = []

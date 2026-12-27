@@ -31,7 +31,7 @@ pub(crate) struct EchoRoutes(pub HashMap<ServerLabel, Sender<Echo>>);
 // may be consumed later, after an object has left and re-entered the world.
 pub(crate) type ContextObserver = Box<dyn Fn(ServerLabel, &CtxMap) + Send + Sync>;
 
-fn notify_observer(label: ServerLabel, ctx: &CtxMap) {
+pub(crate) fn notify_observer(label: ServerLabel, ctx: &CtxMap) {
     if let Some(observe) = ctx.get::<ContextObserver>() {
         observe(label, ctx);
     }
@@ -209,6 +209,37 @@ async fn wait_for_start(
     }
 }
 
+type NormalizePacket = fn(&mut [u8], &CtxMap) -> anyhow::Result<()>;
+
+/// Recording and offline playback rules for one network connection.
+/// The plugin's label identifies the stream in both modes.
+pub struct SessionProfile {
+    pub config: &'static str,
+    pub start_at: &'static str,
+    /// Applied even when the user overrides the capture boundary.
+    pub allowed: fn(&Packet) -> bool,
+    pub starts: fn(&Packet, &str) -> bool,
+    /// Save only the protocol state needed to initialize offline processors.
+    pub describe: fn(&CtxMap) -> anyhow::Result<Vec<u8>>,
+    pub restore: fn(&[u8], &mut CtxMap) -> anyhow::Result<()>,
+    /// Remove dependencies on the live connection from a copy of the input.
+    pub normalize: Option<NormalizePacket>,
+}
+
+impl Default for SessionProfile {
+    fn default() -> Self {
+        Self {
+            config: "",
+            start_at: "",
+            allowed: |_| true,
+            starts: |packet, opcode| packet.metadata.packet_name == opcode,
+            describe: |_| Ok(Vec::new()),
+            restore: |_, _| Ok(()),
+            normalize: None,
+        }
+    }
+}
+
 #[async_trait]
 pub trait NetworkPlugin: Send + Sync + Any
 where
@@ -357,6 +388,12 @@ where
                 };
                 {
                     let mut context = context.write().await;
+                    #[cfg(feature = "recording")]
+                    if let Some(recorder) =
+                        context.get::<Arc<crate::plugins::recording::Recorder>>()
+                    {
+                        recorder.disconnect(label);
+                    }
                     self.on_disconnect(&reason, &mut context);
                     notify_observer(label, &context);
                 }
@@ -449,6 +486,9 @@ where
                         context.clone(),
                     ))
                     .await??;
+                #[cfg(feature = "recording")]
+                let mut capture =
+                    crate::plugins::recording::Capture::new(&*context.read().await, self.label());
                 for mut builder in self.get_builders() {
                     let outputs = control.wait(builder.build(context.clone())).await??;
                     self.handle_outputs(outputs, &packets, &output, &mut control, &context)
@@ -467,11 +507,22 @@ where
                         }
                     }).await??;
 
+                    #[cfg(feature = "recording")]
+                    if let Some(capture) = &mut capture {
+                        capture.prepare(&packet, &context).await;
+                        if processors.is_empty() {
+                            capture.commit(&packet);
+                        }
+                    }
                     let mut outcome = Ok(());
                     'processors: for processor in &mut processors {
                         let mut result = control
                             .wait(processor.process(&mut packet, context.clone()))
                             .await?;
+                        #[cfg(feature = "recording")]
+                        if let Some(capture) = &mut capture {
+                            capture.commit(&packet);
+                        }
                         loop {
                             let mut remaining = PENDING_HANDLERS.with(|slot| slot.take());
                             match result {
@@ -541,6 +592,12 @@ where
     ) -> JoinHandle<Result<(), AttemptError>> {
         tokio::spawn(async move {
             let mut serializer = self.get_serializer();
+            #[cfg(feature = "recording")]
+            let recorder = context
+                .read()
+                .await
+                .get::<Arc<crate::plugins::recording::Recorder>>()
+                .cloned();
             let write = async {
                 while let Some(batch) = packets.recv().await {
                     for packet in batch {
@@ -552,6 +609,10 @@ where
                         tokio::select! {
                             _ = deadline(until) => return Err(AttemptError::Disconnected(DisconnectReason::WriteTimeout)),
                             result = tx.write(&mut bytes) => { result.map_err(AttemptError::transport)?; }
+                        }
+                        #[cfg(feature = "recording")]
+                        if let Some(recorder) = &recorder {
+                            recorder.outgoing(self.label(), &packet);
                         }
                     }
                 }
@@ -721,6 +782,11 @@ where
         Ok(())
     }
 
+    /// Opt in only on game connections. Login traffic stays out of session files.
+    fn session_profile(&self) -> Option<SessionProfile> {
+        None
+    }
+
     fn reconnect_policy(&self) -> ReconnectPolicy {
         ReconnectPolicy::default()
     }
@@ -790,6 +856,10 @@ impl<T, const ENABLED: bool> NetworkPlugin for OutgoingPolicy<T, ENABLED>
 where
     T: NetworkPlugin + Send + Sync + 'static,
 {
+    fn session_profile(&self) -> Option<SessionProfile> {
+        self.0.session_profile()
+    }
+
     fn reconnect_policy(&self) -> ReconnectPolicy {
         if ENABLED {
             self.0.reconnect_policy()

@@ -19,6 +19,7 @@ pub enum Phase {
     Challenge,
     Connecting,
     Connected,
+    Replay,
 }
 
 #[derive(Clone)]
@@ -73,7 +74,7 @@ impl Session {
         self.phase == Phase::Connected
     }
 
-    fn update(self) -> Request {
+    pub fn update(self) -> Request {
         Request::SetContext(Some(Box::new(move |ctx| {
             ctx.insert(self);
         })))

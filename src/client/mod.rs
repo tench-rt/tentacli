@@ -51,10 +51,6 @@ cfg_if! {
         // network plugins
         #[cfg(not(feature = "replay"))]
         register_plugin!(login::LoginPlugin, dyn NetworkPlugin);
-        #[cfg(feature = "replay")]
-        register_plugin!(OutgoingPolicy<realm::RealmPlugin, false>, dyn NetworkPlugin);
-
-        #[cfg(not(feature = "replay"))]
         register_plugin!(realm::RealmPlugin, dyn NetworkPlugin);
 
         // processor plugins
@@ -67,7 +63,7 @@ cfg_if! {
 }
 
 cfg_if! {
-    if #[cfg(feature = "openarena")] {
+    if #[cfg(feature = "oa")] {
         use crate::plugins::openarena;
 
         register_plugin!(openarena::OpenArenaPlugin, dyn NetworkPlugin);
@@ -162,12 +158,45 @@ impl Client {
     pub async fn run(context: Option<SharedContext>) -> anyhow::Result<()> {
         let context = context.unwrap_or_else(|| Arc::new(RwLock::new(CtxMap::default())));
 
+        cfg_if! {
+            if #[cfg(all(feature = "recording", not(feature = "replay")))] {
+                use crate::plugins::recording::{RecordTo, Recorder, Settings};
+                let target = context.write().await.remove::<RecordTo>();
+                let (recorder, worker) = Recorder::start(Settings::load()?, target)?;
+                context.write().await.insert(recorder.clone());
+                let result = Self::run_plugins(context.clone()).await;
+                context.write().await.remove::<Arc<Recorder>>();
+                let finished = recorder.finish(worker).await;
+                result.and(finished)
+            } else {
+                Self::run_plugins(context).await
+            }
+        }
+    }
+
+    fn output_channel() -> (
+        async_broadcast::Sender<OrderedOutput>,
+        async_broadcast::Receiver<OrderedOutput>,
+    ) {
+        // A live TUI can be drawing a world update while the next burst arrives.
+        // Packet batches and context notifications share this bounded queue.
+        let capacity = if cfg!(all(feature = "tui", not(feature = "replay"))) {
+            256
+        } else {
+            100
+        };
+        let (tx, mut rx) = broadcast(capacity);
+        // Only offline playback can wait for every viewer to catch up.
+        rx.set_overflow(!cfg!(feature = "replay"));
+        (tx, rx)
+    }
+
+    async fn run_plugins(context: SharedContext) -> anyhow::Result<()> {
         // Root cancellation token for the whole system
         let shutdown = CancellationToken::new();
 
         let mut echo_senders: HashMap<ServerLabel, Sender<Echo>> = HashMap::new();
-        let (broadcast_tx, mut broadcast_rx) = broadcast::<OrderedOutput>(100);
-        broadcast_rx.set_overflow(true);
+        let (broadcast_tx, broadcast_rx) = Self::output_channel();
 
         let mut tasks: Vec<Task> = vec![];
 
@@ -185,11 +214,15 @@ impl Client {
 
         // Wire every label before starting any producer, including dynamic endpoints.
         let mut networks = Vec::new();
-        for loader in inventory::iter::<PluginLoader<dyn NetworkPlugin>> {
-            let plugin = (loader.load)();
-            let (echo_tx, echo_rx) = mpsc::channel(100);
-            echo_senders.insert(plugin.label(), echo_tx);
-            networks.push((plugin, echo_rx));
+        // Replay uses registered processors directly and never opens a game
+        // connection, including login plugins of other games in the build.
+        if !cfg!(feature = "replay") {
+            for loader in inventory::iter::<PluginLoader<dyn NetworkPlugin>> {
+                let plugin = (loader.load)();
+                let (echo_tx, echo_rx) = mpsc::channel(100);
+                echo_senders.insert(plugin.label(), echo_tx);
+                networks.push((plugin, echo_rx));
+            }
         }
         context
             .write()
@@ -208,6 +241,7 @@ impl Client {
             )?);
         }
 
+        drop(broadcast_rx);
         let mut futures = FuturesUnordered::new();
         for task in tasks {
             futures.push(labeled_task("core", task));
@@ -229,6 +263,10 @@ impl Client {
 
         while let Some((label, result)) = futures.next().await {
             if let Err(error) = result {
+                if cfg!(feature = "replay") && !cfg!(feature = "tui") {
+                    shutdown.cancel();
+                    return Err(error);
+                }
                 let payload = Arc::new(vec![HandlerOutput::Messages(vec![Message {
                     msg_type: MsgType::Error,
                     text: error.to_string(),
@@ -277,9 +315,10 @@ impl Client {
         println!("[OK] Build features");
         println!("  - tui        : {}", cfg!(feature = "tui"));
         println!("  - dbg-ui     : {}", cfg!(feature = "dbg-ui"));
-        println!("  - openarena  : {}", cfg!(feature = "openarena"));
+        println!("  - oa         : {}", cfg!(feature = "oa"));
         println!("  - uo         : {}", cfg!(feature = "uo"));
         println!("  - wow-wotlk  : {}", cfg!(feature = "wow-wotlk"));
+        println!("  - recording  : {}", cfg!(feature = "recording"));
         println!("  - replay     : {}", cfg!(feature = "replay"));
 
         let snapshot = Client::snapshot_plugins();
@@ -373,6 +412,19 @@ impl ConfigParser {
         Self::parse_from_string(text)
     }
 
+    #[cfg(feature = "recording")]
+    pub(crate) fn parse_optional<T: DeserializeOwned, P: AsRef<Path>>(
+        path: P,
+    ) -> anyhow::Result<Option<T>> {
+        let Ok(file) = Self::get_cfg_path(path.as_ref()) else {
+            return Ok(None);
+        };
+        let text = std::fs::read_to_string(&file)?;
+        Self::parse_from_string(text)
+            .with_context(|| format!("Invalid settings in {}", file.display()))
+            .map(Some)
+    }
+
     pub fn parse_from_string<T: DeserializeOwned>(cfg_string: String) -> anyhow::Result<T> {
         toml::from_str(&cfg_string).with_context(|| "Failed to parse TOML")
     }
@@ -438,6 +490,24 @@ mod tests {
     use std::env;
     use std::fs;
     use tempfile::TempDir;
+
+    #[cfg(all(feature = "tui", not(feature = "replay")))]
+    #[test]
+    fn live_output_absorbs_a_world_entry_burst_while_the_viewer_draws() {
+        // One second of WotLK world entry produced 213 notifications, including
+        // 104 in a single 20 ms burst. Simulate a viewer busy for the whole burst.
+        let (tx, mut rx) = Client::output_channel();
+        let output = OrderedOutput::new("world", Arc::new(Vec::new()));
+        for i in 0..213 {
+            let mut item = output.clone();
+            item.timestamp_ms = i;
+            assert!(matches!(tx.try_broadcast(item), Ok(None)));
+        }
+        for i in 0..213 {
+            assert_eq!(rx.try_recv().unwrap().timestamp_ms, i);
+        }
+        assert!(rx.overflow());
+    }
 
     struct EnvGuard {
         key: &'static str,

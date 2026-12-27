@@ -141,17 +141,11 @@ impl PacketHandler for Handler {
             ]
         };
 
-        let (config, slots, city) = {
-            let ctx = context.read().await;
-            let config = Config::shared(&ctx)?.clone();
-
-            let Ok((slots, city)) = read_list(packet, config.game.version) else {
-                return Ok(stop("Invalid character list. Check the UO client version"));
-            };
-
-            Inspector::annotate_incoming(&ctx, packet, &config)?;
-            (config, slots, city)
+        let config = Config::shared(&*context.read().await)?.clone();
+        let Ok((slots, city)) = read_list(packet, config.game.version) else {
+            return Ok(stop("Invalid character list. Check the UO client version"));
         };
+        Inspector::annotate_incoming(&context, packet, &config).await?;
 
         if !self.select {
             return Ok(vec![]);

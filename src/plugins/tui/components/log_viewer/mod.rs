@@ -1,93 +1,52 @@
-use async_event_emitter::AsyncEventEmitter;
-use chrono::Local;
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::KeyCode;
 use ratatui::Frame;
 use ratatui::layout::{Margin, Rect};
 use ratatui::prelude::{Color, Line, Modifier, Span, Style};
 use ratatui::style::Stylize;
 use ratatui::symbols::border;
-use ratatui::widgets::{Block, ListItem, Paragraph};
+use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph};
 use std::sync::Arc;
 
 mod activity;
-pub mod events;
+mod archive;
+mod history;
 
 use self::activity::ActivityLog;
-pub use self::activity::Link;
-use crate::client::{Activity, Echo, MsgType, ObjectSource, PacketType, ServerLabel};
-use crate::events_runtime;
+use crate::client::{Activity, MsgType, PacketType, ServerLabel};
 use crate::plugins::tui::components::app::OutputItem;
-use crate::plugins::tui::components::app::events::OutputEvent;
-use crate::plugins::tui::components::list::{self, ItemType, StyledList};
-use crate::plugins::tui::components::objects::Exclusions;
-use crate::plugins::tui::events::traits::{
-    EventHandler, EventSystem, EventsRuntime, WithEventSystem,
-};
+use crate::plugins::tui::components::list::ItemType;
+use crate::plugins::tui::components::objects::{Exclusions, Objects};
 use crate::plugins::tui::layout::{Values, split_vertical};
 use crate::plugins::tui::theme::{
     EXCLUDED_FG, HEADER_BG, KEY_BTN_BG, KEY_BTN_FG, MATCH_BG, MUTED, PANEL_BG, PIN_FG, RECORD_BG,
     TITLE_BG, TITLE_FG, excluded_style, match_style,
 };
+use crate::plugins::tui::theme::{LIST_HIGHLIGHT_BG, LIST_HIGHLIGHT_FG};
 use crate::plugins::tui::traits::{Focusable, UIComponent};
+use history::{History, Row, time};
 
 const STATS_BLOCK_HEIGHT: u16 = 3;
 
 pub struct LogViewer {
-    list: StyledList,
-    events: StyledList,
+    pub history: History,
     activity: ActivityLog,
-    event_system: EventSystem,
-    filter: Option<Filter>,
-}
-
-struct Filter {
-    label: ServerLabel,
-    id: u64,
-    decimal: String,
-    source: ObjectSource,
-}
-
-impl Filter {
-    fn matches(&self, label: &str, item: &OutputItem) -> bool {
-        let OutputItem::Packet(packet) = item else {
-            return false;
-        };
-        let raw = &packet.content.json;
-        // Most packets can be ruled out without parsing their JSON.
-        label == self.label
-            && raw.contains(&self.decimal)
-            && serde_json::from_str(raw).is_ok_and(|value| self.source.mentions(&value, self.id))
-    }
 }
 
 impl Default for LogViewer {
     fn default() -> Self {
-        let mut list = StyledList::default();
-        list.autoscroll(true);
-        let mut events = StyledList::default();
-        events.autoscroll(true);
-
         Self {
-            list,
-            events,
+            history: History::default(),
             activity: ActivityLog::new(),
-            event_system: EventSystem::default(),
-            filter: None,
         }
     }
 }
 
 impl LogViewer {
-    fn active_list(&mut self) -> &mut StyledList {
-        if self.activity.enabled {
-            &mut self.events
-        } else {
-            &mut self.list
-        }
-    }
-
     pub fn can_toggle(&self) -> bool {
         self.activity.available
+    }
+    pub fn in_activity(&self) -> bool {
+        self.activity.enabled
     }
 
     pub fn toggle(&mut self) -> Option<usize> {
@@ -95,95 +54,82 @@ impl LogViewer {
         self.selected()
     }
 
-    pub fn selected(&self) -> Option<usize> {
-        if self.activity.enabled {
-            let index = self.events.selected()?[0];
-            Some(self.activity.links[index].packet)
-        } else {
-            Some(self.list.selected()?[0])
-        }
+    pub fn selected(&mut self) -> Option<usize> {
+        self.history
+            .selected(self.activity.enabled as usize, &self.activity)
+            .map(|key| key.packet)
     }
 
-    pub fn activity(&self, packet: usize) -> Option<&Activity> {
-        if !self.activity.enabled {
+    pub fn details(&mut self, index: usize) -> Option<(ServerLabel, OutputItem, Option<Activity>)> {
+        let key = self
+            .history
+            .selected(self.activity.enabled as usize, &self.activity)?;
+        if key.packet != index {
             return None;
         }
-        let link = &self.activity.links[self.events.selected()?[0]];
-        if link.packet != packet {
-            return None;
-        }
-        link.visible_event(&self.activity.exclusions)
-    }
-
-    pub fn activities(&self) -> &[Link] {
-        &self.activity.links
-    }
-
-    pub fn in_activity(&self) -> bool {
-        self.activity.enabled
+        self.history.details(key, &self.activity)
     }
 
     pub fn set_exclusions(&mut self, rules: Arc<Exclusions>) {
-        self.activity.exclusions = rules;
-        self.filter_events(true);
+        let mut query = self.history.query.clone();
+        query.exclusions = rules;
+        self.history.filter(query, &self.activity, true);
     }
 
     pub fn filter_target(&self) -> Option<(ServerLabel, u64)> {
-        self.filter.as_ref().map(|filter| (filter.label, filter.id))
+        self.history.query.target
     }
 
-    pub fn filter(
-        &mut self,
-        target: Option<(ServerLabel, u64, ObjectSource)>,
-        items: &[(ServerLabel, OutputItem)],
-    ) -> Option<usize> {
-        self.filter = target.map(|(label, id, source)| Filter {
-            label,
-            id,
-            source,
-            decimal: id.to_string(),
-        });
-        let indices = self.filter.as_ref().map(|filter| {
-            items
-                .iter()
-                .enumerate()
-                .filter_map(|(i, (label, item))| filter.matches(label, item).then_some(i))
-                .collect()
-        });
-        self.list.filter(indices);
-        self.filter_events(false);
+    pub fn filter(&mut self, target: Option<(ServerLabel, u64)>) -> Option<usize> {
+        let mut query = self.history.query.clone();
+        query.target = target;
+        self.history.filter(query, &self.activity, false);
         self.selected()
     }
 
-    fn filter_events(&mut self, exclusions_changed: bool) {
-        let target = self.filter_target();
-        let rules = &self.activity.exclusions;
-        let mut events = (target.is_some() || !rules.is_empty()).then(Vec::new);
-        if exclusions_changed || events.is_some() {
-            for (index, link) in self.activity.links.iter().enumerate() {
-                let Some(event) = link.visible_event(rules) else {
-                    continue;
-                };
-                // Refresh the wording even for rows outside the current ID filter.
-                if exclusions_changed && link.event.fallback.is_some() {
-                    self.events.replace_item(index, link.item(event));
-                }
-                if let Some(visible) = &mut events
-                    && link.matches(event, target)
-                {
-                    visible.push(index);
+    pub fn navigate(&mut self, code: KeyCode) -> bool {
+        self.history.navigate(self.activity.enabled as usize, code)
+    }
+
+    pub fn poll(&mut self) -> bool {
+        self.history.poll(self.activity.enabled as usize)
+    }
+
+    pub async fn push(
+        &mut self,
+        objects: &mut Objects,
+        label: ServerLabel,
+        timestamp: i64,
+        item: OutputItem,
+    ) -> bool {
+        let mut ids = Vec::new();
+        let mut events = Vec::new();
+        if let OutputItem::Packet(packet) = &item {
+            if let Some(source) = objects.source(label)
+                && let Ok(json) = serde_json::from_str(&packet.content.json)
+            {
+                ids = source.references(&json);
+            }
+            events = self.activity.push(label, packet);
+            if !events.is_empty() {
+                let time = time(timestamp);
+                for event in &events {
+                    objects.record(label, &time, event);
                 }
             }
         }
-        let live = exclusions_changed && self.events.is_autoscrolling();
-        self.events.filter(events);
-        if live {
-            self.events.autoscroll(true);
-        }
+        let row = Row {
+            label,
+            timestamp,
+            item,
+            ids,
+            events,
+        };
+        self.history.push(row, self.activity.enabled as usize).await
     }
 
     fn format_count(&self, key: ItemType) -> String {
-        let value = *self.list.counter.get(&key).unwrap_or(&0);
+        let value = *self.history.counter.get(&key).unwrap_or(&0);
         match value {
             1_000_000_000.. => format!("{:.1}B", value as f64 / 1_000_000_000.0),
             1_000_000.. => format!("{:.1}M", value as f64 / 1_000_000.0),
@@ -233,21 +179,21 @@ impl UIComponent for LogViewer {
         );
 
         let activity = self.activity.enabled;
-        let count = self.active_list().total_items;
+        let count = self.history.count(activity as usize);
         let unit = match (activity, count) {
             (true, 1) => "event",
             (true, _) => "events",
             (false, 1) => "packet",
             (false, _) => "packets",
         };
-        let mut title = if let Some(filter) = &self.filter {
+        let mut title = if let Some((label, id)) = self.filter_target() {
             let details = if top.width > 47 {
-                format!(" · {} · {count} {unit} ", filter.label)
+                format!(" · {} · {count} {unit} ", label)
             } else {
                 format!(" · {count} {unit} ")
             };
             Line::from(vec![
-                Span::styled(format!(" FILTER  0x{:08X} ", filter.id), match_style()),
+                Span::styled(format!(" FILTER  0x{:08X} ", id), match_style()),
                 Span::raw(details).fg(MATCH_BG).bg(RECORD_BG).bold(),
             ])
             .left_aligned()
@@ -265,14 +211,20 @@ impl UIComponent for LogViewer {
             Line::from(Span::raw("LOG OUTPUT").fg(TITLE_FG).bg(TITLE_BG).bold()).right_aligned()
         };
 
-        if activity && !self.activity.exclusions.is_empty() {
-            let count = self.activity.exclusions.len();
+        if activity && !self.history.query.exclusions.is_empty() {
+            let count = self.history.query.exclusions.len();
             let label = if title.width() + 26 < top.width.into() {
                 format!(" {count} excluded · O then E ")
             } else {
                 format!(" −{count} ")
             };
             title.spans.push(Span::styled(label, excluded_style(true)));
+        }
+
+        if self.history.searching() {
+            title
+                .spans
+                .push(Span::raw(" Searching older pages… ").fg(MUTED));
         }
 
         let instructions = Line::from(vec![
@@ -302,7 +254,7 @@ impl UIComponent for LogViewer {
                 Span::raw(" A ").fg(KEY_BTN_FG).bg(KEY_BTN_BG).bold(),
                 Span::raw(if activity { " Packets " } else { " Activity " }).bold(),
             ];
-            if self.filter.is_some() {
+            if self.filter_target().is_some() {
                 keys.push(Span::styled(" Esc ", match_style()));
                 keys.push(
                     Span::raw(" Clear filter ")
@@ -311,14 +263,14 @@ impl UIComponent for LogViewer {
                         .bold(),
                 );
             }
-            if self.filter.is_none() || top.width >= 42 {
+            if self.filter_target().is_none() || top.width >= 42 {
                 keys.push(Span::raw(" ↑↓ Browse ").fg(MUTED));
             }
             if top.width >= 55 {
                 keys.push(Span::raw(" Home/End ").fg(MUTED));
             }
             Line::from(keys)
-        } else if self.filter.is_some() {
+        } else if self.filter_target().is_some() {
             Line::from(vec![
                 Span::styled(" Esc ", match_style()),
                 Span::raw(" Clear filter ")
@@ -355,17 +307,30 @@ impl UIComponent for LogViewer {
                 );
             }
         }
-        if count == 0 && (self.filter.is_some() || activity) {
-            let text = if activity && !self.activity.exclusions.is_empty() {
+        if count == 0 && (self.filter_target().is_some() || activity) {
+            let text = if activity && !self.history.query.exclusions.is_empty() {
                 Span::raw("No visible events · O then E to review exclusions").fg(EXCLUDED_FG)
-            } else if self.filter.is_some() {
+            } else if self.filter_target().is_some() {
                 Span::raw(format!("No matching {unit} yet")).fg(MUTED)
             } else {
                 Span::raw("Waiting for events…").fg(MUTED)
             };
             frame.render_widget(Paragraph::new(text), area);
         } else {
-            self.active_list().render(frame, area);
+            let (items, selected) =
+                self.history
+                    .window(activity as usize, area.height as usize, &self.activity);
+            let list = List::new(items).highlight_style(
+                Style::new()
+                    .fg(LIST_HIGHLIGHT_FG)
+                    .bg(LIST_HIGHLIGHT_BG)
+                    .bold(),
+            );
+            frame.render_stateful_widget(
+                list,
+                area,
+                &mut ListState::default().with_selected(selected),
+            );
         }
 
         let title = Line::from(
@@ -402,92 +367,3 @@ impl UIComponent for LogViewer {
 }
 
 impl Focusable for LogViewer {}
-
-impl WithEventSystem for LogViewer {
-    fn event_system(&mut self) -> &mut EventSystem {
-        &mut self.event_system
-    }
-}
-
-impl EventHandler<OutputEvent> for LogViewer {
-    async fn callback(&mut self, event: OutputEvent) -> anyhow::Result<Vec<Echo>> {
-        let mut moved = false;
-        let start = self.activity.links.len();
-        let target = self.filter_target();
-        for item in event.items {
-            let time = Local::now().format("%H:%M:%S").to_string();
-            if let OutputItem::Packet(packet) = &item {
-                let changed = self.activity.push(
-                    &event.label,
-                    packet,
-                    self.list.stored_items(),
-                    &time,
-                    target,
-                    &mut self.events,
-                );
-                moved |= self.activity.enabled && changed;
-            }
-            let matches = self
-                .filter
-                .as_ref()
-                .is_none_or(|filter| filter.matches(&event.label, &item));
-            let (kind, text) = match item {
-                OutputItem::Message(message) => (ItemType::Message(message.msg_type), message.text),
-                OutputItem::Packet(packet) => (
-                    ItemType::Packet(packet.metadata.packet_type),
-                    packet.metadata.packet_name,
-                ),
-            };
-            let changed = self.list.add_item(
-                kind,
-                Self::make_item(kind, text, format!("[{time}]")),
-                matches,
-            );
-            moved |= !self.activity.enabled && changed;
-        }
-        // Notify once per batch, even when a snapshot describes many events.
-        let end = self.activity.links.len();
-        if start < end {
-            self.emit_up(events::ActivityAdded(start..end)).await?;
-        }
-        // The selection channel is bounded and drained only after this callback.
-        if moved {
-            return self.callback(list::events::SelectionChanged).await;
-        }
-
-        Ok(vec![])
-    }
-}
-
-impl EventHandler<KeyEvent> for LogViewer {
-    async fn callback(&mut self, event: KeyEvent) -> anyhow::Result<Vec<Echo>> {
-        if event.code == KeyCode::Right
-            || (self.in_activity() && matches!(event.code, KeyCode::PageUp | KeyCode::PageDown))
-        {
-            self.active_list().autoscroll(false);
-        } else {
-            self.active_list().emit_down(event).await?;
-        }
-
-        Ok(vec![])
-    }
-}
-
-impl EventHandler<list::events::SelectionChanged> for LogViewer {
-    async fn callback(&mut self, _: list::events::SelectionChanged) -> anyhow::Result<Vec<Echo>> {
-        // get actual list state and emit root event
-        if let Some(index) = self.selected() {
-            self.emit_up(events::SelectedIndex(index)).await?;
-        }
-
-        Ok(vec![])
-    }
-}
-
-events_runtime! {
-    impl EventsRuntime for LogViewer {
-        local_events = [list::events::SelectionChanged, KeyEvent];
-        parent_events = [KeyEvent, OutputEvent];
-        children = [list, events];
-    }
-}

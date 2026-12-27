@@ -131,6 +131,76 @@ fn direction(row: &mut View) {
     }
 }
 
+// 0xDF removal keeps the icon ID but omits the localized title.
+// Keep unused and unidentified IDs empty so custom icons stay numeric.
+#[rustfmt::skip]
+const BUFF_ICONS: [&str; 201] = [
+    /* 1000 */ "", "Dismount Prevention", "No Rearm", "", "",
+    /* 1005 */ "Night Sight", "Death Strike", "Evil Omen", "Honored (Debuff)", "Achieve Perfection",
+    /* 1010 */ "Divine Fury", "Enemy of One", "Hiding / Stealth", "Active Meditation",
+               "Blood Oath (Caster)",
+    /* 1015 */ "Blood Oath (Curse)", "Corpse Skin", "Mind Rot", "Pain Spike", "Strangle",
+    /* 1020 */ "Gift of Renewal", "Attune Weapon", "Thunderstorm", "Essence of Wind",
+               "Ethereal Voyage",
+    /* 1025 */ "Gift of Life", "Arcane Empowerment", "Mortal Strike", "Reactive Armor",
+               "Protection",
+    /* 1030 */ "Arch Protection", "Magic Reflection", "Incognito", "Disguised", "Animal Form",
+    /* 1035 */ "Polymorph", "Invisibility", "Paralyze", "Poison", "Bleed",
+    /* 1040 */ "Clumsy", "Feeble Mind", "Weaken", "Curse", "Mass Curse",
+    /* 1045 */ "Agility", "Cunning", "Strength", "Bless", "Sleep",
+    /* 1050 */ "Stone Form", "Spell Plague", "Berserk", "Mass Sleep", "Fly",
+    /* 1055 */ "Inspire", "Invigorate", "Resilience", "Perseverance", "Tribulation (Target)",
+    /* 1060 */ "Despair (Target)", "", "Fish Pie", "Hit Lower Attack", "Hit Lower Defense",
+    /* 1065 */ "Dual Wield", "Block", "Defense Mastery", "Despair (Caster)", "Healing",
+    /* 1070 */ "Spell Focusing (Buff)", "Spell Focusing (Debuff)", "Rage Focusing (Debuff)",
+               "Rage Focusing (Buff)", "Warding",
+    /* 1075 */ "Tribulation (Caster)", "Force Arrow", "Disarm", "Surge", "Feint",
+    /* 1080 */ "Talon Strike", "Psychic Attack", "Consecrate Weapon", "Grapes of Wrath",
+               "Enemy of One (Debuff)",
+    /* 1085 */ "Horrific Beast", "Lich Form", "Vampiric Embrace", "Curse Weapon", "Reaper Form",
+    /* 1090 */ "Immolating Weapon", "Enchant", "Honorable Execution", "Confidence", "Evasion",
+    /* 1095 */ "Counter Attack", "Lightning Strike", "Momentum Strike", "Orange Petals",
+               "Rose of Trinsic",
+    /* 1100 */ "Poison Immunity", "Veterinary", "Perfection", "Honored", "Mana Phase",
+    /* 1105 */ "Fan Dancer Fan Fire", "Rage", "Webbing", "Medusa Stone", "True Fear",
+    /* 1110 */ "Aura of Nausea", "Howl of Cacophony", "Gaze of Despair",
+               "Hiryu Physical Resistance", "Rune Beetle Corruption",
+    /* 1115 */ "Bloodworm Anemia", "Rotworm Blood Disease", "Skill Use Delay", "Faction Stat Loss",
+               "Heat of Battle",
+    /* 1120 */ "Criminal", "Armor Pierce", "Splintering Effect", "Swing Speed Debuff",
+               "Wraith Form",
+    /* 1125 */ "", "City Trade Deal", "Humility (Debuff)", "Spirituality", "Humility",
+    /* 1130 */ "Rampage", "Stagger", "Toughness", "Thrust", "Pierce",
+    /* 1135 */ "Playing the Odds", "Focused Eye", "Onslaught", "Elemental Fury",
+               "Elemental Fury (Debuff)",
+    /* 1140 */ "Called Shot", "Knockout", "Saving Throw", "Conduit", "Ethereal Burst",
+    /* 1145 */ "Mystic Weapon", "Mana Shield", "Anticipate Hit", "Warcry", "Shadow",
+    /* 1150 */ "White Tiger Form", "Bodyguard", "Heightened Senses", "Tolerance", "Death Ray",
+    /* 1155 */ "Death Ray (Debuff)", "Intuition", "Enchanted Summoning", "Shield Bash",
+               "Whispering",
+    /* 1160 */ "Combat Training", "Injected Strike (Debuff)", "Injected Strike", "",
+               "Playing the Odds (Debuff)",
+    /* 1165 */ "Dragon Turtle (Debuff)", "Boarding", "Potency", "Thrust (Debuff)", "Fists of Fury",
+    /* 1170 */ "Barrab Hemolymph Concentrate", "Jukari Burn Poultice", "Kurak Ambusher's Essence",
+               "Barako Draft of Might", "Urali Trance Tonic",
+    /* 1175 */ "Sakkhra Prophylaxis", "Sparks", "Swarm", "Bone Breaker", "",
+    /* 1180 */ "Swarm Immunity", "Bone Breaker Immunity", "", "", "",
+    /* 1185 */ "Feint (Debuff)", "Caddellite Infused", "Potion of Glorious Fortune",
+               "Mystical Polymorph Totem", "",
+    /* 1190 */ "Chalice of Pilfering", "Battle Lust", "Stamina Protection", "", "Nerve Strike",
+    /* 1195 */ "", "", "Paralyze Immunity", "Honorable Execution (Debuff)", "Luck Statue",
+    /* 1200 */ "Luck Accessory",
+];
+
+fn buff_icon(row: &mut View) {
+    if let Some(index) = row.id("icon").and_then(|id| id.checked_sub(1000))
+        && let Some(&name) = BUFF_ICONS.get(usize::from(index))
+        && !name.is_empty()
+    {
+        row.add("icon", "icon_name", name);
+    }
+}
+
 fn health_bar(bar: &mut View) {
     bar.label("kind", &["Unknown", "Poison", "YellowHealthBar"]);
     let Some(value) = bar.number("value") else {
@@ -433,15 +503,19 @@ pub(super) fn packet(row: &mut View, opcode: u8) {
             &["Open", "Cancel", "Accept", "UpdateGold", "UpdateLedger"],
         ),
         Opcode::EFFECT | Opcode::HUED_EFFECT | Opcode::PARTICLE_EFFECT => effect(row),
-        Opcode::BUFF => row.each("effects", |effect| {
-            for field in ["title", "description", "extra"] {
-                effect.translate(
-                    field,
-                    &format!("{field}_text"),
-                    &format!("{field}_arguments"),
-                );
-            }
-        }),
+        Opcode::BUFF => {
+            buff_icon(row);
+            row.each("effects", |effect| {
+                buff_icon(effect);
+                for field in ["title", "description", "extra"] {
+                    effect.translate(
+                        field,
+                        &format!("{field}_text"),
+                        &format!("{field}_arguments"),
+                    );
+                }
+            });
+        }
         Opcode::BOAT_MOVEMENT => {
             compass(row, "direction");
             compass(row, "facing");

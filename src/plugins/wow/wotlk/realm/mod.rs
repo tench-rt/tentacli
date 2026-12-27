@@ -24,6 +24,41 @@ pub const PLUGIN_LABEL: &str = "world";
 pub struct RealmPlugin;
 #[async_trait]
 impl NetworkPlugin for RealmPlugin {
+    #[cfg(any(feature = "recording", feature = "replay"))]
+    fn session_profile(&self) -> Option<SessionProfile> {
+        Some(SessionProfile {
+            config: "wow/wotlk/connection.toml",
+            start_at: "SMSG_LOGIN_VERIFY_WORLD",
+            allowed: |packet| {
+                use super::opcodes::Opcode;
+                // World authentication also carries the account name and proof.
+                !matches!(
+                    packet.metadata.opcode,
+                    PacketOpcode::U16(
+                        Opcode::SMSG_AUTH_CHALLENGE
+                            | Opcode::SMSG_AUTH_RESPONSE
+                            | Opcode::SMSG_AUTH_SRP6_RESPONSE
+                            | Opcode::SMSG_CHAR_ENUM
+                            | Opcode::SMSG_UPDATE_ACCOUNT_DATA
+                    ) | PacketOpcode::U32(
+                        Opcode::CMSG_AUTH_SESSION
+                            | Opcode::CMSG_AUTH_CONTINUED_SESSION
+                            | Opcode::CMSG_AUTH_SRP6_BEGIN
+                            | Opcode::CMSG_AUTH_SRP6_PROOF
+                            | Opcode::CMSG_AUTH_SRP6_RECODE
+                            | Opcode::CMSG_UPDATE_ACCOUNT_DATA
+                    )
+                )
+            },
+            restore: |data, ctx| {
+                anyhow::ensure!(data.is_empty(), "Unexpected WoW session data");
+                ctx.insert(init::IsLogged(true));
+                Ok(())
+            },
+            ..Default::default()
+        })
+    }
+
     fn reconnect_policy(&self) -> ReconnectPolicy {
         Reconnect::load().policy()
     }

@@ -308,13 +308,30 @@ impl UIComponent for JsonNavigator {
                     compact::render(frame, left_inner, event, &self.cursor.origin);
                     return;
                 }
-                let json = &self.cursor.formatted;
-                let (json_lines, hl_range) =
-                    json_with_highlight(json, highlight, self.source, &self.matches, in_match);
+                // A passive preview starts at the top. Each logical line needs
+                // at least one row, so the rest cannot appear on this frame.
+                let preview = !self.nav_active && self.matches.first_line.is_none();
+                let wrap = Wrap { trim: false };
+                let (json_lines, hl_range) = json_with_highlight(
+                    &self.cursor.formatted,
+                    highlight,
+                    self.source,
+                    &self.matches,
+                    in_match,
+                    if preview {
+                        usize::from(left_inner.height)
+                    } else {
+                        usize::MAX
+                    },
+                );
+                if preview {
+                    self.json_scroll = 0;
+                    frame.render_widget(Paragraph::new(json_lines).wrap(wrap), left_inner);
+                    return;
+                }
                 // JSON spans use logical lines. Paragraph scrolls in wrapped rows.
                 // Reuse the same layout until the packet or pane width changes.
                 let width = left_inner.width;
-                let wrap = Wrap { trim: false };
                 let resized = self.json_view != left_inner;
                 if self.json_view.width != width || self.line_offsets.is_empty() {
                     self.line_offsets.clear();

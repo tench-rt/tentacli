@@ -17,20 +17,16 @@ use tokio::sync::mpsc::Sender;
 use tokio_util::sync::CancellationToken;
 
 pub mod events;
-#[cfg(all(
-    test,
-    any(feature = "uo", feature = "wow-wotlk", feature = "openarena")
-))]
+mod save;
+#[cfg(all(test, any(feature = "uo", feature = "wow-wotlk", feature = "oa")))]
 mod tests;
 
 use crate::client::SharedContext;
 use crate::client::prelude::*;
 use crate::events_runtime;
-use crate::plugins::tui::components::app::events::{
-    ChoicesEvent, ClearFilter, ExclusionsChanged, OutputEvent,
-};
+use crate::plugins::tui::components::app::events::{ChoicesEvent, ClearFilter, ExclusionsChanged};
 use crate::plugins::tui::components::json_navigator::{self, JsonNavigator};
-use crate::plugins::tui::components::log_viewer::{self, LogViewer};
+use crate::plugins::tui::components::log_viewer::LogViewer;
 use crate::plugins::tui::components::modal::Modal;
 use crate::plugins::tui::components::objects::Objects;
 use crate::plugins::tui::events::traits::{
@@ -44,13 +40,14 @@ use crate::plugins::tui::traits::{Focusable, UIComponent};
 pub struct App {
     app_name: String,
     event_system: EventSystem,
-    output_items: Vec<(ServerLabel, OutputItem)>,
     selected_label: Option<ServerLabel>,
     echo_senders: Arc<HashMap<ServerLabel, Sender<Echo>>>,
     shutdown: CancellationToken,
 
     // app components
     modal: Modal,
+    save: save::Save,
+    missed: u64,
     objects: Objects,
     log_viewer: LogViewer,
     json_navigator: JsonNavigator,
@@ -65,6 +62,9 @@ impl App {
     }
 
     async fn key(&mut self, event: KeyEvent) -> anyhow::Result<()> {
+        if !self.modal.holds_focus() && self.save.key(event) {
+            return Ok(());
+        }
         if event.code == KeyCode::Char('q') && !self.objects.searching() {
             self.emit_down(event).await?;
         } else if self.modal.holds_focus() {
@@ -89,16 +89,16 @@ impl App {
             self.json_navigator.emit_down(event).await?;
         } else if self.log_viewer.holds_focus() {
             if event.code == KeyCode::Right {
-                // A live selection may have queued SetItem on this tick.
-                // Apply it before focusing or it will reset navigation.
-                self.json_navigator.try_update_all().await?;
                 self.json_navigator.on_focus();
             } else if self.log_viewer.in_activity()
                 && matches!(event.code, KeyCode::PageUp | KeyCode::PageDown)
             {
                 self.json_navigator.emit_down(event).await?;
             }
-            self.log_viewer.emit_down(event).await?;
+            if self.log_viewer.navigate(event.code) {
+                let index = self.log_viewer.selected();
+                self.show_selection(index).await?;
+            }
         }
         Ok(())
     }
@@ -132,7 +132,9 @@ impl App {
         self.objects
             .follow_filter(target.map(|(label, id, _)| (label, id)))
             .await;
-        let index = self.log_viewer.filter(target, &self.output_items);
+        let index = self
+            .log_viewer
+            .filter(target.map(|(label, id, _)| (label, id)));
         self.show_selection(index).await
     }
 
@@ -147,13 +149,39 @@ impl App {
     }
 
     async fn select(&mut self, index: usize) -> anyhow::Result<()> {
-        if let Some((label, item)) = self.output_items.get(index) {
-            self.selected_label = Some(*label);
+        if let Some((label, item, activity)) = self.log_viewer.details(index) {
+            self.selected_label = Some(label);
             self.json_navigator.source = self.objects.source(label);
             self.json_navigator.filter_id = self.log_viewer.filter_target().map(|(_, id)| id);
-            self.json_navigator.activity = self.log_viewer.activity(index).cloned();
-            self.emit_down(json_navigator::events::SetItem(item.clone()))
+            self.json_navigator.activity = activity;
+            self.json_navigator
+                .callback(json_navigator::events::SetItem(item))
                 .await?;
+        }
+        Ok(())
+    }
+
+    async fn ingest(&mut self, label: ServerLabel, timestamp: i64, items: Vec<OutputItem>) -> bool {
+        let mut moved = false;
+        for item in items {
+            moved |= self
+                .log_viewer
+                .push(&mut self.objects, label, timestamp, item)
+                .await;
+        }
+        moved
+    }
+
+    #[cfg(all(test, any(feature = "uo", feature = "oa", feature = "wow-wotlk")))]
+    async fn append(
+        &mut self,
+        label: ServerLabel,
+        timestamp: i64,
+        items: Vec<OutputItem>,
+    ) -> anyhow::Result<()> {
+        if self.ingest(label, timestamp, items).await {
+            let selected = self.log_viewer.selected();
+            self.show_selection(selected).await?;
         }
         Ok(())
     }
@@ -166,6 +194,12 @@ impl App {
     ) -> Task {
         tokio::spawn(async move {
             let mut app = App::new("TENTACLI");
+            use crate::plugins::recording::{Recorder, Settings};
+            app.save.recorder = context.read().await.get::<Arc<Recorder>>().cloned();
+            app.log_viewer.history.settings = match &app.save.recorder {
+                Some(recorder) => recorder.settings.clone(),
+                None => Settings::load()?,
+            };
             app.objects = Objects::new(context);
             app.echo_senders = echo_senders.clone();
             app.shutdown = shutdown.clone();
@@ -184,10 +218,15 @@ impl App {
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut target: ServerLabel = "";
             let mut next_event = reader.next().fuse();
+            // The packet list consumes every row. Only format the selected
+            // packet for the next screen refresh or key press during a burst.
+            let mut selection_dirty = false;
 
             loop {
                 let mut all_echoes: Vec<Echo> = app.try_update_all().await?;
-                guard.capture_mouse(app.objects.holds_focus() && !app.modal.holds_focus())?;
+                guard.capture_mouse(
+                    app.objects.holds_focus() && !app.modal.holds_focus() && !app.save.open,
+                )?;
 
                 tokio::select! {
                     _ = shutdown.cancelled() => {
@@ -196,20 +235,42 @@ impl App {
 
                     Some(Ok(event)) = &mut next_event => {
                         next_event = reader.next().fuse();
-
+                        if std::mem::take(&mut selection_dirty) {
+                            let selected = app.log_viewer.selected();
+                            app.show_selection(selected).await?;
+                        }
                         match event {
                             Event::Key(event) if event.kind != KeyEventKind::Release => app.key(event).await?,
                             Event::Mouse(event) if guard.mouse => app.objects.mouse(event),
                             _ => {}
                         }
                     },
-                    _ = ticker.tick() => {
+                    scheduled = ticker.tick() => {
+                        app.save.poll(false).await;
+                        selection_dirty |= app.log_viewer.poll();
+                        if std::mem::take(&mut selection_dirty) {
+                            let selected = app.log_viewer.selected();
+                            app.show_selection(selected).await?;
+                        }
                         app.objects.tick();
                         terminal.draw(|frame| {
                             app.render(frame, frame.area());
                         })?;
+                        // A slow frame can leave the next tick ready before any
+                        // pending packets have been consumed. Give input a turn.
+                        if scheduled.elapsed() >= ticker.period() {
+                            ticker.reset();
+                        }
                     },
-                    Ok(OrderedOutput { label, outputs, .. }) = ordered_rx.recv() => {
+                    result = ordered_rx.recv() => {
+                        let OrderedOutput { label, timestamp_ms, outputs, .. } = match result {
+                            Ok(value) => value,
+                            Err(async_broadcast::RecvError::Overflowed(skipped)) => {
+                                app.missed += skipped;
+                                continue;
+                            }
+                            Err(async_broadcast::RecvError::Closed) => break,
+                        };
                         let mut output_items = vec![];
                         app.objects.invalidate();
 
@@ -237,11 +298,7 @@ impl App {
                             }
                         }
 
-                        // keep the output order according as expected
-                        if !output_items.is_empty() {
-                            app.output_items.extend(output_items.iter().cloned().map(|item| (label, item)));
-                            app.emit_down(OutputEvent { label: label.to_string(), items: output_items }).await?;
-                        }
+                        selection_dirty |= app.ingest(label, timestamp_ms, output_items).await;
                     },
                 }
 
@@ -254,6 +311,7 @@ impl App {
                 }
             }
 
+            app.save.poll(true).await;
             Ok(())
         })
     }
@@ -265,34 +323,13 @@ impl WithEventSystem for App {
     }
 }
 
-impl EventHandler<log_viewer::events::SelectedIndex> for App {
-    async fn callback(
-        &mut self,
-        event: log_viewer::events::SelectedIndex,
-    ) -> anyhow::Result<Vec<Echo>> {
-        self.select(event.0).await?;
-        Ok(vec![])
-    }
-}
-
-impl EventHandler<log_viewer::events::ActivityAdded> for App {
-    async fn callback(
-        &mut self,
-        event: log_viewer::events::ActivityAdded,
-    ) -> anyhow::Result<Vec<Echo>> {
-        for link in &self.log_viewer.activities()[event.0] {
-            self.objects.record(link.label, &link.time, &link.event);
-        }
-        Ok(vec![])
-    }
-}
-
 impl EventHandler<ExclusionsChanged> for App {
     async fn callback(&mut self, _: ExclusionsChanged) -> anyhow::Result<Vec<Echo>> {
-        self.objects.refilter_events(self.log_viewer.activities());
+        self.objects.refilter_events();
         self.log_viewer.set_exclusions(self.objects.exclusions());
         if self.log_viewer.in_activity() {
-            self.show_selection(self.log_viewer.selected()).await?;
+            let selected = self.log_viewer.selected();
+            self.show_selection(selected).await?;
         }
         Ok(vec![])
     }
@@ -321,8 +358,8 @@ impl EventHandler<KeyEvent> for App {
 
 events_runtime! {
     impl EventsRuntime for App {
-        local_events = [log_viewer::events::SelectedIndex, log_viewer::events::ActivityAdded, ClearFilter, ExclusionsChanged, KeyEvent];
-        children = [modal, objects, log_viewer, json_navigator];
+        local_events = [ClearFilter, ExclusionsChanged, KeyEvent];
+        children = [modal, objects, json_navigator];
     }
 }
 
@@ -369,12 +406,24 @@ impl UIComponent for App {
             height: 1,
         };
 
-        let hint = Paragraph::new(Line::from(vec![
-            Span::raw("q: quit")
-                .fg(Color::LightBlue)
-                .add_modifier(Modifier::BOLD),
-        ]))
-        .alignment(Alignment::Left);
+        let mut hints = vec![Span::raw("q: quit").fg(Color::LightBlue).bold()];
+        hints.extend(self.save.hint());
+        let history = &self.log_viewer.history;
+        if let Some(error) = &history.error {
+            hints.push(Span::raw(format!("  {error}")).fg(Color::LightRed));
+        }
+        if self.missed > 0 {
+            hints.push(
+                Span::raw(format!("  {} UI updates missed", self.missed)).fg(Color::LightRed),
+            );
+        }
+        if history.discarded() > 0 {
+            hints.push(
+                Span::raw(format!("  {} older entries expired", history.discarded()))
+                    .fg(Color::Yellow),
+            );
+        }
+        let hint = Paragraph::new(Line::from(hints)).alignment(Alignment::Left);
 
         frame.render_widget(hint, hint_area);
 
@@ -393,6 +442,7 @@ impl UIComponent for App {
             self.objects.render(frame, objects_layout);
         }
         // Server choices take precedence over browsing.
+        self.save.render(frame, rect);
         self.modal.render(frame, modal_layout);
     }
 }

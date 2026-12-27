@@ -2,8 +2,6 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::mem;
 
-use crate::plugins::tui::components::json_navigator::helpers::format_value;
-
 #[derive(Default)]
 pub struct JsonCursor {
     pub origin: Value,
@@ -28,8 +26,15 @@ impl JsonCursor {
 
         self.origin = origin;
         self.state = State::new(keys)?;
-        self.formatted = format_value(&self.origin, 0);
-        self.spans = build_all_value_spans(&self.formatted, &self.origin);
+        self.formatted.clear();
+        self.spans.clear();
+        format_value(
+            &self.origin,
+            0,
+            &mut String::new(),
+            &mut self.formatted,
+            &mut self.spans,
+        )?;
 
         Ok(())
     }
@@ -295,103 +300,78 @@ pub struct ValueSpan {
     pub size: usize,
 }
 
-fn skip_ws(s: &str, mut i: usize) -> usize {
-    while i < s.len() {
-        match s.as_bytes()[i] {
-            b' ' | b'\n' | b'\r' | b'\t' => i += 1,
-            _ => break,
-        }
-    }
-    i
-}
-
-fn parse_one_value_span(json: &str, start: usize) -> Option<(usize, usize)> {
-    let start = skip_ws(json, start);
-
-    let de = serde_json::Deserializer::from_str(&json[start..]);
-    let mut iter = de.into_iter::<Value>();
-
-    let _ = iter.next()?.ok()?;
-    let consumed = iter.byte_offset();
-
-    Some((start, start + consumed))
-}
-
-/// Build map: "a/b/1/d" → (offset, size)
-pub fn build_all_value_spans(json: &str, root: &Value) -> HashMap<String, ValueSpan> {
-    let mut spans = HashMap::new();
-
-    fn walk(
-        json: &str,
-        value: &Value,
-        path: &mut Vec<String>,
-        scan_pos: usize,
-        spans: &mut HashMap<String, ValueSpan>,
-    ) -> Option<()> {
-        let path_str = path.join("/");
-
-        if let Some((s, e)) = parse_one_value_span(json, scan_pos) {
-            spans.insert(
-                path_str.clone(),
-                ValueSpan {
-                    offset: s,
-                    size: e - s,
-                },
-            );
-
-            match value {
-                Value::Object(map) => {
-                    let mut pos = s + 1;
-
-                    for (k, v) in map {
-                        let key = format!("\"{}\"", k);
-                        let key_rel = json[pos..].find(&key)?;
-                        let key_start = pos + key_rel;
-
-                        let colon_rel = json[key_start + key.len()..].find(':')?;
-                        let value_start = skip_ws(json, key_start + key.len() + colon_rel + 1);
-
-                        path.push(k.clone());
-                        walk(json, v, path, value_start, spans);
-                        path.pop();
-
-                        pos = value_start;
-                        let (_, end) = parse_one_value_span(json, pos)?;
-                        pos = skip_ws(json, end);
-                        if json.as_bytes().get(pos) == Some(&b',') {
-                            pos += 1;
-                        }
-                    }
+// Track byte offsets as we write. Re-parsing every subtree to find its end
+// can block the UI for several frames on a large world update.
+fn format_value(
+    value: &Value,
+    depth: usize,
+    path: &mut String,
+    out: &mut String,
+    spans: &mut HashMap<String, ValueSpan>,
+) -> serde_json::Result<()> {
+    let offset = out.len();
+    let prefix = path.len();
+    match value {
+        Value::Object(map) if !map.is_empty() => {
+            out.push('{');
+            for (index, (key, child)) in map.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
                 }
-
-                Value::Array(arr) => {
-                    let mut pos = s + 1;
-                    pos = skip_ws(json, pos);
-
-                    for (i, v) in arr.iter().enumerate() {
-                        path.push(i.to_string());
-                        walk(json, v, path, pos, spans);
-                        path.pop();
-
-                        let (_, end) = parse_one_value_span(json, pos)?;
-                        pos = skip_ws(json, end);
-                        if json.as_bytes().get(pos) == Some(&b',') {
-                            pos += 1;
-                        }
-                    }
+                newline(out, depth + 1);
+                out.push_str(&serde_json::to_string(key)?);
+                out.push_str(": ");
+                if depth > 0 {
+                    path.push('/');
                 }
-
-                _ => {}
+                path.push_str(key);
+                format_value(child, depth + 1, path, out, spans)?;
+                path.truncate(prefix);
             }
+            newline(out, depth);
+            out.push('}');
         }
-
-        Some(())
+        Value::Array(values) if !values.is_empty() => {
+            let per_line = if values.iter().all(|v| v.is_number() || v.is_boolean()) {
+                8
+            } else {
+                1
+            };
+            out.push('[');
+            for (index, child) in values.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                if index % per_line == 0 {
+                    newline(out, depth + 1);
+                } else {
+                    out.push(' ');
+                }
+                if depth > 0 {
+                    path.push('/');
+                }
+                path.push_str(&index.to_string());
+                format_value(child, depth + 1, path, out, spans)?;
+                path.truncate(prefix);
+            }
+            newline(out, depth);
+            out.push(']');
+        }
+        _ => out.push_str(&serde_json::to_string(value)?),
     }
+    spans.insert(
+        path.clone(),
+        ValueSpan {
+            offset,
+            size: out.len() - offset,
+        },
+    );
+    Ok(())
+}
 
-    let mut path = Vec::new();
-    walk(json, root, &mut path, 0, &mut spans);
-
-    spans
+fn newline(out: &mut String, depth: usize) {
+    out.push('\n');
+    out.extend(std::iter::repeat_n(' ', depth * 2));
 }
 
 #[cfg(test)]
@@ -499,6 +479,32 @@ mod tests {
 
         let span = nested_span.unwrap();
         assert!(span.size > 0, "span size must be non-zero");
+    }
+
+    #[test]
+    fn spans_match_formatted_bytes_across_wrapped_arrays_and_escaped_strings() {
+        let mut cursor = JsonCursor::default();
+        let input = r#"{"é\"x":[{"label":"猫\n\"hi\"","flags":[1,2,3,4,5,6,7,8,true,false]}],"empty":[{},[]]}"#;
+        cursor.set_json(input).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&cursor.formatted).unwrap(),
+            cursor.origin
+        );
+        assert!(cursor.formatted.contains("7, 8,\n        true, false"));
+        for (path, expected) in [
+            ("é\"x/0/label", r#""猫\n\"hi\"""#),
+            ("é\"x/0/flags/8", "true"),
+            ("empty/0", "{}"),
+            ("empty/1", "[]"),
+        ] {
+            let span = cursor.spans[path];
+            assert_eq!(
+                &cursor.formatted[span.offset..span.offset + span.size],
+                expected
+            );
+        }
+        cursor.set_json(r#"{"value":0}"#).unwrap();
+        assert_eq!(cursor.spans.len(), 2);
     }
 
     #[test]

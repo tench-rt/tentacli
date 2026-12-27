@@ -57,6 +57,50 @@ impl OpenArenaPlugin {
 
 #[async_trait]
 impl NetworkPlugin for OpenArenaPlugin {
+    #[cfg(any(feature = "recording", feature = "replay"))]
+    fn session_profile(&self) -> Option<SessionProfile> {
+        Some(SessionProfile {
+            config: "openarena/connection.toml",
+            start_at: "SVC_GAMESTATE",
+            allowed: |packet| !matches!(packet.metadata.opcode, PacketOpcode::Text(_)),
+            describe: |ctx| {
+                Ok(Session::get(ctx)?
+                    .config
+                    .game
+                    .protocol
+                    .to_le_bytes()
+                    .to_vec())
+            },
+            normalize: Some(|body, ctx| message::normalize(body, Session::get(ctx)?)),
+            // A datagram may also carry a snapshot after the initial gamestate.
+            starts: |packet, opcode| {
+                packet.metadata.packet_name == opcode
+                    || (opcode == "SVC_GAMESTATE" && packet.content.json.contains("\"gamestate\":"))
+            },
+            restore: |data, ctx| {
+                let config = Config {
+                    connection: config::Connection {
+                        host: String::new(),
+                        password: String::new(),
+                        guid: String::new(),
+                    },
+                    game: config::Game {
+                        name: String::new(),
+                        protocol: u16::from_le_bytes(data.try_into()?),
+                        legacy: false,
+                        pak_dir: Config::load().ok().and_then(|cfg| cfg.game.pak_dir),
+                    },
+                    spectator: Default::default(),
+                    reconnect: Default::default(),
+                };
+                let mut session = Session::new(Arc::new(config));
+                session.phase = Phase::Replay;
+                ctx.insert(session);
+                Ok(())
+            },
+        })
+    }
+
     fn label(&self) -> ServerLabel {
         PLUGIN_LABEL
     }
