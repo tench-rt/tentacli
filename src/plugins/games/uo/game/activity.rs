@@ -34,7 +34,9 @@ pub(super) fn collect(packet: &Packet) -> PacketActivity {
         return result;
     }
     let data = serde_json::from_str::<Value>(&packet.content.json).unwrap_or_default();
-    if outgoing && matches!(op, Opcode::VENDOR_BUY | Opcode::SELL_REPLY) {
+    if matches!(op, Opcode::HEALTH_BAR | Opcode::HEALTH_BAR_UPDATE) {
+        health_bars(&data, &mut result.events);
+    } else if outgoing && matches!(op, Opcode::VENDOR_BUY | Opcode::SELL_REPLY) {
         order(op, &data, &mut result.events);
     } else if let Some(event) = project(packet, op, outgoing, &data) {
         result.events.push(event);
@@ -164,6 +166,41 @@ fn project(packet: &Packet, op: u8, outgoing: bool, row: &Value) -> Option<Activ
         | Opcode::MOBILE_MOVING_NEW
         | Opcode::MOBILE_UPDATE
         | Opcode::REMOVE_OBJECT => mobile(op, row),
+        Opcode::MOBILE_ATTRIBUTES
+        | Opcode::UPDATE_HITS
+        | Opcode::UPDATE_MANA
+        | Opcode::UPDATE_STAMINA => {
+            let who = serial()?;
+            let (kind, path, values) = if op == Opcode::MOBILE_ATTRIBUTES {
+                (
+                    "ATTRIBUTES",
+                    "hits",
+                    format!(
+                        "HP {}/{} · Mana {}/{} · Stamina {}/{}",
+                        row["hits"].as_u64()?,
+                        row["max_hits"].as_u64()?,
+                        row["mana"].as_u64()?,
+                        row["max_mana"].as_u64()?,
+                        row["stamina"].as_u64()?,
+                        row["max_stamina"].as_u64()?
+                    ),
+                )
+            } else {
+                let kind = match op {
+                    Opcode::UPDATE_HITS => "HITS",
+                    Opcode::UPDATE_MANA => "MANA",
+                    _ => "STAMINA",
+                };
+                (
+                    kind,
+                    "current",
+                    format!("{}/{}", row["current"].as_u64()?, row["maximum"].as_u64()?),
+                )
+            };
+            let mut change = event(kind, path, format!("{} · {values}", who.label), &[&who]);
+            change.group_by("VITALS", who.id.into(), who.label, None);
+            Some(change)
+        }
         Opcode::SERVER_CHANGE => {
             let x = row["x"].as_u64()?;
             let y = row["y"].as_u64()?;
@@ -458,7 +495,11 @@ fn mobile(op: u8, row: &Value) -> Option<Activity> {
             )
         };
         let mut change = event(kind, &format!("{prefix}{field}"), text, &[&who]);
-        change.object_only = true;
+        let position = match (row["x"].as_u64(), row["y"].as_u64(), row["z"].as_i64()) {
+            (Some(x), Some(y), Some(z)) => Some(format!("({x}, {y}, {z})")),
+            _ => None,
+        };
+        change.group_by("MOVEMENT", who.id.into(), who.label, position);
         return Some(change);
     };
     let mut text = row["name"].as_str().unwrap_or(&who.label).to_owned();
@@ -473,15 +514,38 @@ fn mobile(op: u8, row: &Value) -> Option<Activity> {
     Some(change)
 }
 
+fn health_bars(row: &Value, events: &mut Vec<Activity>) {
+    let (Some(who), Some(bars)) = (object(row, "serial"), row["bars"].as_array()) else {
+        return;
+    };
+    for (i, bar) in bars.iter().enumerate() {
+        let Some(value) = bar.get("value") else {
+            continue;
+        };
+        let name = match bar["kind"].as_u64() {
+            Some(1) => "Poison".to_owned(),
+            Some(2) => "Yellow bar".to_owned(),
+            Some(id) => format!("Bar #{id}"),
+            None => continue,
+        };
+        let text = format!("{} · {name} {value}", who.label);
+        let mut entry = event("HEALTH_BAR", &format!("bars/{i}/value"), text, &[&who]);
+        entry.group_by("HEALTH_BAR", who.id.into(), who.label.clone(), None);
+        events.push(entry);
+    }
+}
+
 fn damage(row: &Value) -> Option<Activity> {
     let target = object(row, "serial")?;
     let amount = row["amount"].as_u64()?;
-    Some(event(
+    let mut damage = event(
         "DAMAGE",
         "amount",
         format!("{amount} → {}", target.label),
         &[&target],
-    ))
+    );
+    damage.group_by("DAMAGE", target.id.into(), target.label, None);
+    Some(damage)
 }
 
 fn cast(row: &Value, path: &str) -> Option<Activity> {

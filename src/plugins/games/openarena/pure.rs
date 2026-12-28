@@ -103,14 +103,21 @@ fn scan(config: &Game, feed: u32, map: &str) -> Result<HashMap<i32, Pak>> {
 }
 
 fn read_map(game: &GameState, local: &HashMap<i32, Pak>, allowed: &str) -> Result<MapData> {
-    let source = if allowed.is_empty() {
+    // Non-pure servers can leave sv_paks empty. ioquake3 also lists
+    // referenced PK3s in search order, including patched copies of a BSP.
+    let order = if allowed.trim().is_empty() {
+        info(game.config(1), "sv_referencedPaks").unwrap_or_default()
+    } else {
+        allowed
+    };
+    let source = if order.trim().is_empty() {
         // Without the server's load order we cannot choose between overrides.
         let mut maps = local.values().filter_map(|pak| pak.map.as_ref());
         let first = maps.next();
         ensure!(maps.next().is_none(), "Ambiguous local map");
         first
     } else {
-        allowed
+        order
             .split_ascii_whitespace()
             .find_map(|s| local.get(&s.parse().ok()?)?.map.as_ref())
     };
@@ -197,6 +204,40 @@ mod tests {
     use std::io::Write;
     use zip::ZipWriter;
     use zip::write::SimpleFileOptions;
+
+    #[test]
+    fn referenced_paks_select_the_active_map_when_sv_paks_is_empty() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut game = GameState::default();
+        game.update(0, r"\mapname\test")?;
+        let mut local = HashMap::new();
+        let mut ids = Vec::new();
+        for (index, bytes) in [b"old map".as_slice(), b"IBSP\x2e\0\0\0"]
+            .into_iter()
+            .enumerate()
+        {
+            let path = dir.path().join(format!("{index}.pk3"));
+            let mut archive = ZipWriter::new(File::create(&path)?);
+            archive.start_file("maps/test.bsp", SimpleFileOptions::default())?;
+            archive.write_all(bytes)?;
+            archive.write_all(&[0; 136])?;
+            archive.finish()?;
+            let pak = Pak::read(&path, 0, "maps/test.bsp")?;
+            ids.push(pak.checksum);
+            local.insert(pak.checksum, pak);
+        }
+        assert!(read_map(&game, &local, "").is_err());
+        game.update(
+            1,
+            &format!(
+                r"\sv_serverid\1\sv_pure\0\sv_referencedPaks\{} {} ",
+                ids[1], ids[0]
+            ),
+        )?;
+        read_map(&game, &local, "")?;
+        assert!(read_map(&game, &local, &ids[0].to_string()).is_err());
+        Ok(())
+    }
 
     #[test]
     fn pure_requires_matching_client_files_and_uses_the_current_feed() -> Result<()> {

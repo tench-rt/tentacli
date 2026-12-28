@@ -10,7 +10,12 @@ use crate::client::{
 };
 use crate::plugins::ui::tui::theme::{HEADER_FG, MUTED, PIN_FG, activity_color};
 
-pub fn item(time: &str, direction: PacketType, event: &Activity) -> ListItem<'static> {
+pub fn event_item(
+    time: &str,
+    direction: PacketType,
+    event: &Activity,
+    nested: bool,
+) -> ListItem<'static> {
     let color = activity_color(event.transition);
     let arrow = match direction {
         PacketType::Incoming => Span::raw(" ↓ ").fg(PIN_FG),
@@ -26,10 +31,37 @@ pub fn item(time: &str, direction: PacketType, event: &Activity) -> ListItem<'st
     ListItem::new(Line::from(vec![
         Span::raw(time.to_owned()).fg(MUTED),
         arrow,
-        Span::raw(format!("{symbol} {:<14} ", event.kind))
-            .fg(color)
-            .bold(),
+        Span::raw(if nested {
+            format!("      {:<10} ", event.kind)
+        } else {
+            format!("{symbol} {:<14} ", event.kind)
+        })
+        .fg(color)
+        .bold(),
         Span::raw(event.text.clone()).fg(HEADER_FG),
+    ]))
+}
+
+pub fn summary(
+    time: String,
+    title: String,
+    text: String,
+    open: bool,
+    subject: bool,
+) -> ListItem<'static> {
+    let indent = if subject { "      " } else { "   " };
+    let icon = if open { "▾" } else { "▸" };
+    ListItem::new(Line::from(vec![
+        Span::raw(time).fg(MUTED),
+        Span::raw(format!("{indent}{icon} ")).fg(PIN_FG),
+        Span::raw(format!("{title}  "))
+            .fg(if subject {
+                Color::LightBlue
+            } else {
+                Color::Cyan
+            })
+            .bold(),
+        Span::raw(text).fg(HEADER_FG),
     ]))
 }
 

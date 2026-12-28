@@ -10,13 +10,19 @@ Press `F1` or `?` for keyboard shortcuts. In text fields, use `F1` so you can st
 
 Press `A` to switch between packets and **Activity**. Follow combat, chat, emotes, crafting, item use and nearby players in [WoW](src/plugins/games/wow/wotlk/PROTOCOL.md#activity) and [UO](src/plugins/games/uo/PROTOCOL.md#activity), or [watch an OpenArena match](src/plugins/games/openarena/PROTOCOL.md#watching-a-match). Known spell names appear beside their IDs and in the details pane. Press `→` to inspect the source packet and `Esc` to return. Events with a decoded field highlight its bytes in HEX.
 
-In Activity, the middle pane shows the selected event first, followed by the remaining decoded fields. Use `Shift+PgUp/PgDn` to page through details and `PgUp/PgDn` to scroll HEX independently. When filtering or excluding objects, press `→` to inspect the full original packet.
+Activity groups consecutive updates such as movement by action. Another visible action, including chat, ends the group. Press `Enter` on `▸ MOVEMENT ×84` to see the objects involved. Select one with `↑↓` and press `Enter` again to see its individual moves. Press `←` to go back up the group or `F` on an object to filter both views. The event count includes folded rows.
+
+The middle pane shows the selected event first, followed by the remaining decoded fields. Use `Shift+PgUp/PgDn` to page through details and `PgUp/PgDn` to scroll HEX independently. When filtering or excluding objects, press `→` to inspect the full original packet.
 
 Press `T` in Log Viewer or Activity, enter a local time such as `12:03:15`, then press `Enter` to select the first visible packet or event at or after that time. To [filter by time](src/plugins/utils/recording/README.md#navigate-by-time), use `Tab` to add an end time. Press `Esc` in the log to clear the range.
 
 Press `O` to browse objects and `/` to search by name or ID. The first match is selected as you type. Use `↑` and `↓` to choose another match. Press `Enter` to pin and inspect it, `Tab` to keep the filtered list or `Esc` to clear the search.
 
-In the object list, use `Space` to pin an object and `Tab` to follow its changes. In Object Observer, `H` switches between events and raw property changes. Use `X` to exclude an object, `Shift+X` for its type and `E` to restore exclusions. On a GUID, serial or entity ID, `F` filters both views and `Esc` clears the filter. In WoW and UO, movement appears in the pinned object's events and in Activity while filtering by that object.
+In the object list, use `Space` to pin an object and `Tab` to follow its changes. Use `X` to exclude an object, `Shift+X` for its type and `E` to restore exclusions. On a GUID, serial or entity ID, `F` filters both views and `Esc` clears the filter.
+
+In Object Observer, `H` switches between events and property history. Press `G` to expand or fold changes from one update. Use `Enter` to switch between state and history. Select a field with `↑↓` and press `/` to see only changes to that property. Press `Esc` to clear the field filter.
+
+Long field names and values wrap. A wrapped field name also appears above the tables when selected. If a value is taller than the pane, `↑↓` and `PgUp`/`PgDn` scroll through it before moving to another row.
 
 Press `Ctrl+S` to [save a session and replay it offline](src/plugins/utils/recording/README.md) with the original packet timing.
 
@@ -87,7 +93,7 @@ It does not participate in the connection itself. Instead, it provides:
 
 Processor plugins attach to a network plugin by matching its `ServerLabel` and are inserted into the shared packet processing pipeline.
 
-Implement `ProcessorPlugin::activity_source` to show events in Activity. Use `Activity::participant` to add IDs and types from the packet. For a fixed list of types, set `object_types` to `Cow::Borrowed(&["Player"])`. Set `path` to the field in JSON and `offsets_info`, or leave it empty for an opaque packet. Set `object_only` to `true` for frequent updates that belong in Object Observer and the filtered log. Use `Activity::awaiting_name` and `PacketActivity::identified` to attach a later name reply to an appearance on the same connection.
+Implement `ProcessorPlugin::activity_source` to show events in Activity. Use `Activity::participant` to add IDs and types from the packet. For a fixed list of types, set `object_types` to `Cow::Borrowed(&["Player"])`. Set `path` to the field in JSON and `offsets_info`, or leave it empty for an opaque packet. Use `Activity::group_by` for frequent updates, passing the action, the affected participant's ID, its display name and an optional position. Leave independent events ungrouped. Keep technical traffic such as ping and time sync in Packets. Use `Activity::awaiting_name` and `PacketActivity::identified` to attach a later name reply to an appearance on the same connection.
 
 ---
 

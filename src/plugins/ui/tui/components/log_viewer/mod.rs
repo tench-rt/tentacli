@@ -118,7 +118,8 @@ impl LogViewer {
     }
 
     pub fn navigate(&mut self, code: KeyCode) -> bool {
-        self.history.navigate(self.activity.enabled as usize, code)
+        self.history
+            .navigate(self.activity.enabled as usize, code, &self.activity)
     }
 
     pub fn poll(&mut self) -> bool {
@@ -183,7 +184,18 @@ impl LogViewer {
             INSPECT.hint_if(false),
         ]);
         if self.in_activity() {
-            keys.push(shortcut("PgUp/Dn", "Scroll HEX"));
+            keys.insert(
+                1,
+                shortcut("Enter", "Expand/fold").explain("Group by action, then by object"),
+            );
+            keys.push(shortcut("←", "Parent").explain("Return to the parent or fold this group"));
+            keys.insert(3, shortcut("PgUp/Dn", "Scroll HEX"));
+            if let Some(subject) = self.history.group_subject() {
+                keys.insert(
+                    2,
+                    super::shortcuts::filter(self.filter_target() == Some(subject)),
+                );
+            }
             keys.push(shortcut("Shift+PgUp/Dn", "Scroll details").hint_if(false));
         }
         if self.filter_target().is_none() && self.history.query.range.is_none() {

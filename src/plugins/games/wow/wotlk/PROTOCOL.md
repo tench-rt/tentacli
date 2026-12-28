@@ -47,11 +47,14 @@ creature names come from server replies.
 
 - `SPELL_START` marks the start of a cast. `SPELL_GO` marks its launch.
   Damage, healing and unsuccessful casts have their own messages. Each
-  miss and each periodic health effect points to its own record.
-- Activity skips non-item starts and launches marked `HIDDEN_COMBATLOG`. Servers can
+  miss and each periodic damage, healing or power effect points to its own record.
+- `HIDDEN_SPELL` groups non-item starts and launches marked `HIDDEN_COMBATLOG`. Servers can
   use this flag for [aura triggers](https://github.com/cmangos/mangos-wotlk/blob/846d352eb9cc0109d47bdf25beafd36e571fb28c/src/game/Spells/Spell.cpp#L4565-L4566)
-  such as repeated visual effects. Misses, damage and healing remain visible.
-  Press `A` to see the original packets and their `cast_flags`.
+  such as repeated visual effects. The flag alone does not establish a manual cast.
+- `AURA_UPDATE` groups changes by recipient. `AURA_STATE` lists an existing
+  effect from a snapshot. `AURA_REMOVED` identifies the slot cleared by the
+  server. Durations use milliseconds. `POWER_UPDATE` includes absolute values
+  and spell gains, identified separately as `ENERGIZE`.
 - `APPEARED` and `LEFT_VIEW` mark nearby players entering or leaving view.
   A later name reply can fill in an appearance in the viewer.
 - `TELEPORT` and `NEW_WORLD` show destinations. `SUMMON_REQUEST` shows the
@@ -61,11 +64,11 @@ creature names come from server replies.
 - `CHAT` and `EMOTE` show speech, channel messages, gestures and NPC dialogue.
   Other system notices and addon payloads stay in the packet log. `ACHIEVEMENT`
   uses the earned packet so the chat announcement adds no duplicate.
-- Pin a mover in Object Observer or filter by its GUID with `F` to see movement.
+- Press `Enter` on `MOVEMENT` to see movers, then on a mover to see each update.
   `MONSTER_MOVE` shows one row per route with duration in milliseconds.
   A cyclic route has no final destination. A transport uses relative
   coordinates. `MOVE_STOP` shows the stop position. Player movement includes
-  turns, jumps and landings. Heartbeats stay in the packet log.
+  turns, jumps, landings and position heartbeats.
 - `USE_REQUEST` shows an outgoing `CMSG_USE_ITEM` when present in the log.
   [Item-sourced spells](https://github.com/cmangos/mangos-wotlk/blob/846d352eb9cc0109d47bdf25beafd36e571fb28c/src/game/Spells/Spell.cpp#L4590-L4608)
   show up as `ITEM_CAST` and `ITEM_USE`. Known build 12340 consumable spells

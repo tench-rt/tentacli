@@ -12,6 +12,7 @@ use super::follow::Follow;
 use super::huffman::Writer;
 use super::network::{FRAGMENT_SIZE, apply_mask, checksum};
 use super::opcodes::ClientOpcode as Opcode;
+use super::triggers::Triggers;
 use super::world::{GameState, Snapshot};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -37,6 +38,7 @@ pub struct Session {
     commands: VecDeque<(u32, Arc<str>)>,
     pub game: Option<Arc<GameState>>,
     pub snapshots: VecDeque<Arc<Snapshot>>,
+    pub triggers: Triggers,
     follow: Follow,
     pub server_time: u32,
     pub long_config: Option<(u16, String)>,
@@ -59,6 +61,7 @@ impl Session {
             commands: VecDeque::new(),
             game: None,
             snapshots: VecDeque::new(),
+            triggers: Triggers::default(),
             follow: Follow::default(),
             server_time: 0,
             long_config: None,
@@ -104,6 +107,7 @@ impl Session {
 
     pub fn reset_map(&mut self) {
         self.snapshots.clear();
+        self.triggers = Triggers::default();
         self.follow = Follow::default();
     }
 

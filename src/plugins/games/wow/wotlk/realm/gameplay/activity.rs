@@ -12,6 +12,7 @@ mod items;
 mod movement;
 mod other;
 mod social;
+mod updates;
 pub(super) use movement::action as player_action;
 
 pub fn collect(packet: &Packet) -> PacketActivity {
@@ -92,6 +93,12 @@ fn project(packet: &Packet, events: &mut Vec<Activity>) -> Option<()> {
                 return misses(&row, "misses", row["caster_guid"].as_u64()?, 0, events);
             }
             Opcode::SMSG_PERIODICAURALOG => return periodic(&read()?, events),
+            Opcode::SMSG_AURA_UPDATE | Opcode::SMSG_AURA_UPDATE_ALL => {
+                return updates::auras(*op, &read()?, events);
+            }
+            Opcode::SMSG_POWER_UPDATE | Opcode::SMSG_SPELLENERGIZELOG => {
+                updates::power(*op, &read()?)?
+            }
             Opcode::SMSG_SPELL_FAILURE | Opcode::SMSG_CAST_RESULT => failure(*op, &read()?)?,
             Opcode::SMSG_GOSSIP_MESSAGE
             | Opcode::SMSG_LIST_INVENTORY
@@ -282,7 +289,11 @@ fn melee(op: u16, row: &Value) -> Option<Activity> {
             }
         }
     };
-    Some(event(kind, path, text, &[attacker, target]))
+    let mut entry = event(kind, path, text, &[attacker, target]);
+    if op == Opcode::SMSG_ATTACKERSTATEUPDATE {
+        entry.group_by("MELEE", attacker, label(row, attacker), None);
+    }
+    Some(entry)
 }
 
 fn spell_log(op: u16, row: &Value) -> Option<Activity> {
@@ -296,7 +307,7 @@ fn spell_log(op: u16, row: &Value) -> Option<Activity> {
     } else {
         "SPELL_DAMAGE"
     };
-    Some(event(
+    let mut entry = event(
         kind,
         "damage",
         format!(
@@ -305,7 +316,9 @@ fn spell_log(op: u16, row: &Value) -> Option<Activity> {
             label(row, target)
         ),
         &[caster, target],
-    ))
+    );
+    entry.group_by(kind, caster, label(row, caster), None);
+    Some(entry)
 }
 
 fn targets(event: &mut Activity, row: &Value) {
@@ -334,13 +347,17 @@ fn cast(op: u16, row: &Value, events: &mut Vec<Activity>) -> Option<()> {
     let source = row[field].as_u64()?;
     let caster = row["caster_guid"].as_u64()?;
     let actor = if caster == 0 { source } else { caster };
-    // Hide background triggers, but keep item uses and individual outcomes.
+    // HIDDEN_COMBATLOG is not evidence of a deliberate cast. Keep the two
+    // stages identifiable without mixing them with item use or visible casts.
     let hidden = row["cast_flags"]
         .as_str()
         .is_some_and(|flags| flags.split('|').any(|flag| flag == "HIDDEN_COMBATLOG"));
-    if !hidden || kind(source) == Some("Item") {
-        events.push(launch(row, field, start, source, actor)?);
+    let mut entry = launch(row, field, start, source, actor)?;
+    if hidden && kind(source) != Some("Item") {
+        entry.kind = if start { "HIDDEN_START" } else { "HIDDEN_GO" };
+        entry.group_by("HIDDEN_SPELL", actor, label(row, actor), None);
     }
+    events.push(entry);
     if !start {
         misses(row, "spell_go_targets/misses", actor, source, events)?;
     }
@@ -420,19 +437,26 @@ fn periodic(row: &Value, events: &mut Vec<Activity>) -> Option<()> {
         let kind = match tick["aura_type"].as_u64()? as u32 {
             combat::DAMAGE | combat::DAMAGE_PERCENT => "PERIODIC_DMG",
             combat::HEAL | combat::REGEN_HEALTH => "PERIODIC_HEAL",
+            combat::MANA_LEECH => "POWER_LEECH",
+            _ if tick["power_type"].is_number() => "PERIODIC_POWER",
             _ => continue,
         };
         let amount = tick["amount"].as_u64()?;
-        events.push(event(
+        let unit = updates::power_name(tick)
+            .map(|name| format!(" {name}"))
+            .unwrap_or_default();
+        let mut entry = event(
             kind,
             &format!("effects/{i}/amount"),
             format!(
-                "{amount} · {spell} · {} → {}",
+                "{amount}{unit} · {spell} · {} → {}",
                 label(row, caster),
                 label(row, target)
             ),
             &[caster, target],
-        ));
+        );
+        entry.group_by("PERIODIC", target, label(row, target), None);
+        events.push(entry);
     }
     Some(())
 }

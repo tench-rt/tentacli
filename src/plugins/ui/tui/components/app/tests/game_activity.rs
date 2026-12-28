@@ -88,7 +88,7 @@ async fn activity_motion_reaches_the_pin_and_filter_even_after_paging() -> anyho
     app.apply_filter(None).await?;
     app.append(PLUGIN_LABEL, 1, test_rows(160)).await?;
     flush(&mut app).await;
-    assert_eq!(app.log_viewer.history.count(1), 1);
+    assert_eq!(app.log_viewer.history.count(1), 3);
     let source = app.objects.source(PLUGIN_LABEL).unwrap();
     app.apply_filter(Some((PLUGIN_LABEL, dog, source))).await?;
     finish_search(&mut app).await;
@@ -99,7 +99,13 @@ async fn activity_motion_reaches_the_pin_and_filter_even_after_paging() -> anyho
     assert!(highlighted(&mut app, MATCH_BG).contains("06 3f"));
     app.apply_filter(None).await?;
     finish_search(&mut app).await;
-    assert_eq!(app.log_viewer.history.count(1), 1);
+    assert_eq!(app.log_viewer.history.count(1), 3);
+    let screen = draw(&mut app, 245, 28);
+    assert!(
+        screen.contains("▸ MOVEMENT ×2") && screen.contains("2 objects"),
+        "{screen}"
+    );
+    input(&mut app, KeyCode::Up).await;
     assert_eq!(app.json_navigator.activity_path(), Some("serial"));
     Ok(())
 }
@@ -283,7 +289,7 @@ async fn activity_late_player_name_updates_the_correct_archived_appearance_only(
     assert!(screen.contains("Rowan · Player #42"), "{screen}");
     assert_eq!(app.json_navigator.activity_path(), Some("blocks/0/guid"));
     add_packet(&mut app, label, enter).await;
-    app.log_viewer.history.reset_names(label);
+    app.log_viewer.history.reset_session(label);
     add_packet(&mut app, label, reply).await;
     assert_eq!(app.log_viewer.history.count(1), 2);
     input(&mut app, KeyCode::End).await;
@@ -300,5 +306,110 @@ async fn activity_late_player_name_updates_the_correct_archived_appearance_only(
             .text
             .starts_with("Rowan · ")
     );
+    Ok(())
+}
+
+#[cfg(feature = "uo")]
+#[tokio::test]
+async fn activity_movement_expands_by_serial_and_preserves_packet_bytes_across_pages()
+-> anyhow::Result<()> {
+    use crate::plugins::games::uo::{config::Config, game::PLUGIN_LABEL, protocol};
+    use crate::plugins::ui::tui::components::log_viewer::TimeRange;
+
+    let mut app = app().await;
+    app.log_viewer.history.settings.memory_mib = 1;
+    let cfg: Config = toml::from_str(include_str!("../../../../../games/uo/connection.toml"))?;
+    // The dogs share a name and alternate moves. A new arrival splits their routes.
+    for i in 0..100u8 {
+        let serial = if i == 80 { 0x43 } else { 0x41 + i % 2 };
+        let frame = [
+            0x77,
+            0,
+            0,
+            0x49,
+            serial,
+            0,
+            217,
+            6,
+            62 + i,
+            6,
+            59,
+            20,
+            2,
+            9,
+            1,
+            0,
+            3,
+        ];
+        let mut step = protocol::decode(&frame, PacketType::Incoming, &cfg)?;
+        let mut row: Value = serde_json::from_str(&step.content.json)?;
+        row["name"] = "Dog".into();
+        if i != 80 {
+            row.as_object_mut().unwrap().remove("entered_view");
+            row["previous_position"] = json!({"x":1597 + i as u32, "y":1595, "z":20});
+        }
+        step.set_json(row.to_string());
+        step.content.body.resize(12_000, 0);
+        app.ingest(PLUGIN_LABEL, i.into(), vec![OutputItem::Packet(step)])
+            .await;
+    }
+    input(&mut app, KeyCode::Char('a')).await;
+    let screen = draw(&mut app, 260, 28);
+    assert!(
+        screen.contains("100 events")
+            && screen.contains("▸ MOVEMENT ×80")
+            && screen.contains("▸ MOVEMENT ×19"),
+        "{screen}"
+    );
+    input(&mut app, KeyCode::Up).await;
+    assert_eq!(app.log_viewer.selected(), Some(80));
+    input(&mut app, KeyCode::Up).await;
+    input(&mut app, KeyCode::Enter).await;
+    let screen = draw(&mut app, 260, 28);
+    assert_eq!(screen.matches("▸ Dog ×40").count(), 2, "{screen}");
+    assert!(screen.contains("(1598, 1595, 20) → (1676, 1595, 20)"));
+    input(&mut app, KeyCode::Down).await;
+    assert_eq!(app.log_viewer.selected(), Some(78));
+    input(&mut app, KeyCode::Enter).await;
+    input(&mut app, KeyCode::Down).await;
+    assert_eq!(app.log_viewer.selected(), Some(0));
+    input(&mut app, KeyCode::Down).await;
+    assert_eq!(app.log_viewer.selected(), Some(2));
+    assert_eq!(app.json_navigator.activity_path(), Some("x"));
+    assert!(highlighted(&mut app, MATCH_BG).contains("06 40"));
+    input(&mut app, KeyCode::Right).await;
+    assert!(app.json_navigator.holds_focus());
+    input(&mut app, KeyCode::Esc).await;
+    assert_eq!(app.log_viewer.selected(), Some(2));
+    input(&mut app, KeyCode::Left).await;
+    assert_eq!(app.log_viewer.selected(), Some(78));
+    input(&mut app, KeyCode::Char('f')).await;
+    finish_search(&mut app).await;
+    assert_eq!(app.log_viewer.filter_target(), Some((PLUGIN_LABEL, 0x4941)));
+    assert_eq!(app.log_viewer.history.count(1), 49);
+    let screen = draw(&mut app, 260, 28);
+    assert!(
+        screen.contains("MOVEMENT ×49") && screen.contains("1 object"),
+        "{screen}"
+    );
+    input(&mut app, KeyCode::Esc).await;
+    app.log_viewer
+        .set_range(Some(TimeRange { start: 13, end: 27 }));
+    finish_search(&mut app).await;
+    assert_eq!(app.log_viewer.history.count(1), 15);
+    let selected = app.log_viewer.jump(17).unwrap();
+    app.show_selection(selected).await?;
+    assert_eq!(app.log_viewer.selected(), Some(17));
+    let screen = draw(&mut app, 260, 30);
+    assert!(
+        screen.contains("▾ MOVEMENT ×15") && screen.contains("▾ Dog ×8"),
+        "{screen}"
+    );
+    input(&mut app, KeyCode::Down).await;
+    assert_eq!(app.log_viewer.selected(), Some(19));
+    input(&mut app, KeyCode::End).await;
+    input(&mut app, KeyCode::Esc).await;
+    input(&mut app, KeyCode::Char('a')).await;
+    assert_eq!(app.log_viewer.history.count(0), 100);
     Ok(())
 }

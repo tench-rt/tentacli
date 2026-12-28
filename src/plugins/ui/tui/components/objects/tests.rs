@@ -379,9 +379,9 @@ async fn history_preserves_the_visible_change_until_home_resumes_tracking() {
     let pin = &objects.pins[0];
     assert_eq!(pin.history[pin.history_scroll].text, first);
     key(&mut objects, KeyCode::End).await;
-    assert_eq!(objects.pins[0].history_scroll, 31 - objects.page);
+    assert_eq!(objects.pins[0].history_scroll, 30);
     key(&mut objects, KeyCode::PageUp).await;
-    assert_eq!(objects.pins[0].history_scroll, 31 - 2 * objects.page);
+    assert_eq!(objects.pins[0].history_scroll, 30 - objects.page);
     key(&mut objects, KeyCode::Home).await;
     assert_eq!(objects.pins[0].history_scroll, 0);
     assert!(draw(&mut objects, 125, 16).contains("30 → 31"));
@@ -396,6 +396,58 @@ async fn history_preserves_the_visible_change_until_home_resumes_tracking() {
     assert!(draw(&mut objects, 60, 16).contains("Current state"));
     key(&mut objects, KeyCode::Enter).await;
     assert!(draw(&mut objects, 60, 16).contains("History"));
+}
+
+#[tokio::test]
+async fn observer_groups_by_sample_and_filters_exact_paths_including_removed_fields() {
+    let mut objects = browser();
+    objects.activity_sources.insert("game");
+    key(&mut objects, KeyCode::Enter).await;
+    for x in 2..=3 {
+        update(&objects, |world| {
+            let obj = world.get_mut(&11).unwrap();
+            obj["x"] = x.into();
+            obj["stats"]["hp"] = (70 - x).into();
+            obj["stats"]["x"] = (10 + x).into();
+        });
+    }
+    objects.tick();
+    key(&mut objects, KeyCode::Char('h')).await;
+    let screen = draw(&mut objects, 164, 23);
+    assert_eq!(screen.matches("▸ 3 changes").count(), 2, "{screen}");
+    key(&mut objects, KeyCode::Char('g')).await;
+    let screen = draw(&mut objects, 164, 23);
+    assert!(screen.contains("▾ 3 changes") && screen.contains("68 → 67"));
+    key(&mut objects, KeyCode::Down).await;
+    key(&mut objects, KeyCode::Char('g')).await;
+    assert_eq!(objects.pins[0].rows().count(), 3);
+    key(&mut objects, KeyCode::Enter).await;
+    let index = objects.pins[0]
+        .fields
+        .iter()
+        .position(|f| f.path == "x")
+        .unwrap();
+    for _ in 0..index {
+        key(&mut objects, KeyCode::Down).await;
+    }
+    key(&mut objects, KeyCode::Char('/')).await;
+    update(&objects, |world| {
+        let obj = world.get_mut(&11).unwrap();
+        obj["stats"]["x"] = 20.into();
+        obj.as_object_mut().unwrap().remove("x");
+    });
+    objects.tick();
+    let screen = draw(&mut objects, 164, 23);
+    assert!(screen.contains("History · x") && screen.contains("3 → —"));
+    let rows = objects.pins[0]
+        .rows()
+        .map(|(c, _)| c.text.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(rows, ["3 → —", "2 → 3", "1 → 2"]);
+    key(&mut objects, KeyCode::Esc).await;
+    assert!(objects.opened && objects.pins[0].field_filter.is_none());
+    key(&mut objects, KeyCode::Char('h')).await;
+    assert!(objects.pins[0].show_events);
 }
 
 #[tokio::test]
@@ -454,9 +506,9 @@ async fn long_state_scrolls_immediately_and_each_pane_keeps_its_position() {
         kind: MouseEventKind::ScrollUp,
         ..click
     });
-    assert_eq!(objects.field_scroll, last - 3);
+    assert_eq!(objects.field_scroll, last + 1 - objects.page - 3);
     key(&mut objects, KeyCode::PageUp).await;
-    assert_eq!(objects.field_scroll, last - 3 - objects.page);
+    assert_eq!(objects.field_scroll, last + 1 - 2 * objects.page - 3);
     assert_eq!(objects.pins[0].history_scroll, 0);
     key(&mut objects, KeyCode::Home).await;
     assert_eq!(objects.field_scroll, 0);
@@ -688,4 +740,215 @@ impl Objects {
     pub fn test_source(&mut self, label: ServerLabel, source: ObjectSource) {
         self.sources.insert(label, source);
     }
+}
+
+#[tokio::test]
+async fn observer_uses_space_for_long_paths_and_shows_clipped_selection_across_panes() {
+    let mut objects = browser();
+    let path = "modifiers.max_defense_chance_increase";
+    update(&objects, |world| {
+        world.insert(
+            11,
+            json!({"modifiers":{"max_defense_chance_increase":45,"max_poison_resistance":70}}),
+        );
+    });
+    key(&mut objects, KeyCode::Enter).await;
+    objects.pane = Pane::State;
+    let screen = draw(&mut objects, 165, 20);
+    assert!(
+        screen.lines().any(|l| l.contains(path) && l.contains("45")),
+        "{screen}"
+    );
+    assert!(
+        screen.contains("modifiers.max_poison_resistance"),
+        "{screen}"
+    );
+    let narrow = draw(&mut objects, 90, 16);
+    assert!(narrow.contains(path) && narrow.contains("45"), "{narrow}");
+    key(&mut objects, KeyCode::Char('/')).await;
+    assert_eq!(objects.pins[0].field_filter.as_deref(), Some(path));
+    update(&objects, |world| {
+        world.get_mut(&11).unwrap()["modifiers"]["max_defense_chance_increase"] = 50.into();
+    });
+    objects.tick();
+    let history = draw(&mut objects, 165, 20);
+    assert!(
+        history
+            .lines()
+            .any(|l| l.contains(path) && l.contains("45 → 50")),
+        "{history}"
+    );
+    let narrow = draw(&mut objects, 90, 20);
+    assert!(narrow.lines().nth(3).unwrap().contains(path), "{narrow}");
+    assert!(narrow.contains("45 → 50"), "{narrow}");
+}
+
+#[tokio::test]
+async fn wrapped_paths_keep_all_segments_and_map_clicks_and_pages_to_fields() {
+    let mut objects = browser();
+    update(&objects, |world| {
+        world.insert(
+            11,
+            json!({
+                "modifiers": {
+                    "max_defense_chance_increase":45,
+                    "max_poison_resistance":70,
+                    "lower_mana_cost":5,
+                },
+                "items":(0..20).collect::<Vec<_>>(),
+            }),
+        );
+    });
+    key(&mut objects, KeyCode::Enter).await;
+    objects.pane = Pane::State;
+    let screen = draw(&mut objects, 90, 20);
+    assert!(
+        !screen.contains("…fiers") && screen.contains("modifiers.max_poison_"),
+        "{screen}"
+    );
+    let continuation = screen
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.contains("resistance"))
+        .unwrap()
+        .0;
+    assert!(
+        screen
+            .lines()
+            .take(continuation)
+            .any(|line| line.contains("max_poison_") && line.contains("70")),
+        "{screen}"
+    );
+    objects.mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: objects.fields_area.x + 2,
+        row: continuation as u16,
+        modifiers: KeyModifiers::NONE,
+    });
+    assert_eq!(
+        objects.pins[0].fields[objects.field_scroll].path,
+        "modifiers.max_poison_resistance"
+    );
+    key(&mut objects, KeyCode::Home).await;
+    let page = objects.page;
+    let last = objects.field_rows.at_line(page - 1).unwrap();
+    assert!(last + 1 < page);
+    key(&mut objects, KeyCode::PageDown).await;
+    assert_eq!(objects.field_scroll, last + 1);
+    draw(&mut objects, 90, 20);
+    key(&mut objects, KeyCode::PageUp).await;
+    assert_eq!(objects.field_scroll, 0);
+}
+
+#[tokio::test]
+async fn long_values_wrap_in_their_own_column_and_keep_the_field_clickable() {
+    let mut objects = browser();
+    let hue = "Skin tone (palette 1002, partial tint)";
+    update(&objects, |world| {
+        world.insert(
+            11,
+            json!({
+                "serial":167840, "hue_name":hue, "female":false,
+                "modifiers":{"max_defense_chance_increase":45}
+            }),
+        );
+    });
+    key(&mut objects, KeyCode::Enter).await;
+    objects.pane = Pane::State;
+    let screen = draw(&mut objects, 165, 21);
+    let lines = screen.lines().collect::<Vec<_>>();
+    let row = lines
+        .iter()
+        .position(|line| line.contains("hue_name"))
+        .unwrap();
+    assert!(lines[row].contains("Skin tone (palette 1002,"), "{screen}");
+    assert!(lines[row + 1].contains("partial tint)"), "{screen}");
+    assert_eq!(
+        lines[row].find("Skin tone"),
+        lines[row + 1].find("partial tint)")
+    );
+    assert!(lines[row + 2].contains("female") && lines[row + 2].contains("false"));
+    objects.mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: objects.fields_area.right() - 3,
+        row: row as u16 + 1,
+        modifiers: KeyModifiers::NONE,
+    });
+    assert_eq!(
+        objects.pins[0].fields[objects.field_scroll].path,
+        "hue_name"
+    );
+    key(&mut objects, KeyCode::Char('/')).await;
+    update(&objects, |world| {
+        world.get_mut(&11).unwrap()["hue_name"] = "Skin tone (palette 1003, full tint)".into();
+    });
+    objects.tick();
+    let screen = draw(&mut objects, 165, 21);
+    assert!(screen.contains("History · hue_name"), "{screen}");
+    assert!(
+        screen.contains("partial tint) →") && screen.contains("1003, full tint)"),
+        "{screen}"
+    );
+    assert_eq!(objects.pins[0].field_filter.as_deref(), Some("hue_name"));
+    assert!(objects.history_rows.height(0) > 1);
+    let wide = draw(&mut objects, 225, 21);
+    assert!(
+        wide.contains("Skin tone (palette 1003, full tint)"),
+        "{wide}"
+    );
+    assert_eq!(objects.field_rows.height(1), 1);
+}
+
+#[tokio::test]
+async fn values_taller_than_the_pane_can_be_read_before_moving_to_the_next_field() {
+    let mut objects = browser();
+    let text = (1..=16)
+        .map(|i| format!("part-{i:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    update(&objects, |world| {
+        world.insert(11, json!({"description":text, "amount":75}));
+    });
+    key(&mut objects, KeyCode::Enter).await;
+    let first = draw(&mut objects, 100, 13);
+    assert_eq!(objects.pane, Pane::State);
+    assert!(
+        first.contains("part-01") && !first.contains("part-16"),
+        "{first}"
+    );
+    key(&mut objects, KeyCode::Down).await;
+    let second = draw(&mut objects, 100, 13);
+    assert!(
+        !second.contains("part-01") && second.contains("part-02"),
+        "{second}"
+    );
+    assert_eq!(objects.field_scroll, 0);
+    let remaining = 16 - objects.page - 1;
+    for _ in 0..remaining.div_ceil(objects.page) {
+        key(&mut objects, KeyCode::PageDown).await;
+    }
+    let bottom = draw(&mut objects, 100, 13);
+    assert!(
+        bottom.contains("description") && bottom.contains("part-16"),
+        "{bottom}"
+    );
+    assert_eq!(objects.field_scroll, 0);
+    key(&mut objects, KeyCode::Down).await;
+    assert_eq!(objects.field_scroll, 1);
+    key(&mut objects, KeyCode::Home).await;
+    draw(&mut objects, 100, 13);
+    key(&mut objects, KeyCode::PageDown).await;
+    key(&mut objects, KeyCode::PageUp).await;
+    assert!(draw(&mut objects, 100, 13).contains("part-01"));
+    key(&mut objects, KeyCode::Down).await;
+    key(&mut objects, KeyCode::Home).await;
+    assert!(draw(&mut objects, 100, 13).contains("part-01"));
+    key(&mut objects, KeyCode::End).await;
+    assert!(draw(&mut objects, 100, 13).contains("amount"));
+    assert_eq!(objects.field_scroll, 1);
+    let resized = draw(&mut objects, 185, 34);
+    assert!(
+        resized.contains("part-01") && resized.contains("part-16"),
+        "{resized}"
+    );
 }

@@ -131,6 +131,26 @@ struct Miss {
     miss_condition: SpellMissInfo,
 }
 
+// Build 12340 uses an 8-bit power type for absolute values and a 32-bit
+// power type in spell log entries.
+#[derive(Packet, BinRead, Serialize, FieldsMetadata)]
+#[br(little)]
+pub(super) struct PowerUpdate {
+    guid: PackedGuid,
+    power_type: u8,
+    amount: u32,
+}
+
+#[derive(Packet, BinRead, Serialize, FieldsMetadata)]
+#[br(little)]
+pub(super) struct Energize {
+    target_guid: PackedGuid,
+    caster_guid: PackedGuid,
+    spell_id: u32,
+    power_type: u32,
+    amount: u32,
+}
+
 #[derive(Packet, BinRead, Serialize, FieldsMetadata)]
 #[br(little)]
 pub(super) struct Periodic {
@@ -151,7 +171,7 @@ pub(super) const HEAL: u32 = 8;
 pub(super) const REGEN_HEALTH: u32 = 20;
 const REGEN_MANA: u32 = 21;
 const ENERGIZE: u32 = 24;
-const MANA_LEECH: u32 = 64;
+pub(super) const MANA_LEECH: u32 = 64;
 
 #[derive(BinRead, Serialize, FieldsMetadata)]
 struct Tick {

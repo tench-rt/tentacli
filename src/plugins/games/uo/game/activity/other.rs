@@ -5,9 +5,7 @@ pub(super) fn background(op: u8, outgoing: bool) -> bool {
     // patching and account maintenance are not individual game actions.
     matches!(op,
         Opcode::MOVE_REQUEST | Opcode::MOVE_ACK | Opcode::MOVE_PLAYER
-        | Opcode::MOBILE_QUERY | Opcode::MOBILE_STATUS | Opcode::MOBILE_ATTRIBUTES
-        | Opcode::HEALTH_BAR | Opcode::HEALTH_BAR_UPDATE | Opcode::MOBILE_STATUS_CHANGE
-        | Opcode::UPDATE_HITS | Opcode::UPDATE_MANA | Opcode::UPDATE_STAMINA
+        | Opcode::MOBILE_QUERY | Opcode::MOBILE_STATUS | Opcode::MOBILE_STATUS_CHANGE
         | Opcode::WORLD_ITEM | Opcode::WORLD_ITEM_SA | Opcode::PACKET_LIST
         | Opcode::CONTAINER_CONTENTS | Opcode::CONTAINER_ITEM | Opcode::CORPSE_EQUIPMENT
         | Opcode::SINGLE_CLICK | Opcode::MOBILE_NAME | Opcode::PROPERTY_LIST_INFO
@@ -33,6 +31,16 @@ pub(super) fn background(op: u8, outgoing: bool) -> bool {
         | Opcode::KR_ENCRYPTION_RESPONSE | Opcode::ASSIST_VERSION | Opcode::RAZOR_HANDSHAKE
         | Opcode::KRRIOS | Opcode::ORION_MESSAGE | Opcode::BUG_REPORT | Opcode::CRASH_REPORT
     ) || (!outgoing && matches!(op, Opcode::EQUIP_ITEM | Opcode::SKILLS))
+        || (outgoing
+            && matches!(
+                op,
+                Opcode::MOBILE_ATTRIBUTES
+                    | Opcode::HEALTH_BAR
+                    | Opcode::HEALTH_BAR_UPDATE
+                    | Opcode::UPDATE_HITS
+                    | Opcode::UPDATE_MANA
+                    | Opcode::UPDATE_STAMINA
+            ))
 }
 
 pub(super) fn project(packet: &Packet, op: u8, row: &Value) -> Option<Activity> {

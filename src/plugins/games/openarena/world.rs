@@ -140,7 +140,7 @@ impl GameState {
 
     // ET_MOVER and the two predicted trigger types reference inline BSP
     // models. An item with the same model index uses a different namespace.
-    fn brush(&self, fields: &Fields) -> Option<&map::Brush> {
+    pub(super) fn brush(&self, fields: &Fields) -> Option<&map::Brush> {
         if !matches!(fields.get("entity_type")?.as_u64()?, 4 | 8 | 9) {
             return None;
         }
@@ -359,10 +359,11 @@ pub fn source() -> ObjectSource {
         inspect,
         // Zero is a valid player slot. The last two entity numbers are sentinels.
         is_id: |key, id| match key {
-            "entity_id" | "matched_item_id" | "camera_id" | "portal_id" | "other_entity_id"
-            | "other_entity_id_2" | "ground_entity_id" | "jump_pad_entity_id" => id < WORLD as u64,
+            "entity_id" | "trigger_id" | "matched_item_id" | "camera_id" | "portal_id"
+            | "other_entity_id" | "other_entity_id_2" | "ground_entity_id"
+            | "jump_pad_entity_id" => id < WORLD as u64,
             "client_id" | "following_id" | "attacker_id" | "victim_id" | "killer_id"
-            | "target_id" | "shooter_id" | "actor_id" => id < MAX_CLIENTS as u64,
+            | "target_id" | "shooter_id" | "actor_id" | "last_actor_id" => id < MAX_CLIENTS as u64,
             _ => false,
         },
         type_label: |key, value| (key == "object_type").then_some(value),
@@ -479,6 +480,11 @@ fn inspect(ctx: &CtxMap, id: u64) -> Option<Value> {
     );
     if view["object_type"] == "Mover" {
         view["motion"] = motion(fields).into();
+    }
+    if brush {
+        ctx.get::<Session>()?
+            .triggers
+            .inspect(game, id, fields, &mut view);
     }
     let coords = if brush {
         ["offset_x", "offset_y", "offset_z"]

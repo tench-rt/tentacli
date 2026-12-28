@@ -49,12 +49,35 @@ pub struct Field {
     pub changed: Option<Instant>,
 }
 
+#[derive(Default)]
 pub struct Change {
     pub time: String,
     pub action: &'static str,
     pub path: String,
     pub text: String,
     pub transition: ActivityTransition,
+    pub children: Vec<Change>,
+    pub expanded: bool,
+}
+
+impl Change {
+    fn field(time: &str, path: String, text: String) -> Self {
+        Self {
+            time: time.into(),
+            action: "Changed",
+            path,
+            text,
+            ..Self::default()
+        }
+    }
+
+    fn matches(&self, path: &str) -> Option<&Self> {
+        if self.path == path {
+            Some(self)
+        } else {
+            self.children.iter().find(|child| child.path == path)
+        }
+    }
 }
 
 pub struct Pin {
@@ -69,6 +92,8 @@ pub struct Pin {
     originals: VecDeque<(String, Activity)>,
     pub show_events: bool,
     pub history_scroll: usize,
+    pub field_filter: Option<String>,
+    history_size: usize,
     feed: Arc<Mutex<Feed>>,
 }
 
@@ -95,6 +120,8 @@ impl Pin {
             originals: VecDeque::new(),
             show_events,
             history_scroll: 0,
+            field_filter: None,
+            history_size: 0,
             feed: Arc::new(Mutex::new(feed)),
         };
         pin.drain();
@@ -182,6 +209,8 @@ impl Pin {
                 .into_iter()
                 .map(|f| (f.path, (f.value, f.changed)))
                 .collect();
+            // A sample is one update. Distinct packets can share a timestamp.
+            let mut changes = Vec::new();
             for field in &mut fields {
                 let previous = old.remove(&field.path);
                 if let Some((value, changed)) = &previous
@@ -192,15 +221,35 @@ impl Pin {
                 }
                 field.changed = Some(at);
                 let before = previous.as_ref().map_or("—", |(s, _)| s.as_str());
-                self.log(
+                changes.push(Change::field(
                     time,
-                    "Changed",
-                    &field.path,
+                    field.path.clone(),
                     format!("{before} → {}", field.value),
-                );
+                ));
             }
             for (path, (value, _)) in old {
-                self.log(time, "Changed", &path, format!("{value} → —"));
+                changes.push(Change::field(time, path, format!("{value} → —")));
+            }
+            match changes.len() {
+                0 => (),
+                1 => self.push(false, changes.pop().unwrap()),
+                _ => {
+                    let text = changes
+                        .iter()
+                        .map(|c| c.path.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    self.push(
+                        false,
+                        Change {
+                            time: time.into(),
+                            action: "Changed",
+                            text,
+                            children: changes,
+                            ..Change::default()
+                        },
+                    );
+                }
             }
         }
         self.fields = fields;
@@ -216,9 +265,69 @@ impl Pin {
         &self.history
     }
 
+    pub fn rows(&self) -> impl Iterator<Item = (&Change, bool)> {
+        self.entries().iter().flat_map(|entry| {
+            let filter = self.field_filter.as_deref();
+            let line = match filter {
+                Some(path) => entry.matches(path),
+                None => Some(entry),
+            };
+            let expanded = entry.expanded && filter.is_none();
+            line.into_iter().map(|c| (c, false)).chain(
+                entry
+                    .children
+                    .iter()
+                    .take(if expanded { usize::MAX } else { 0 })
+                    .map(|c| (c, true)),
+            )
+        })
+    }
+
+    pub fn toggle_group(&mut self) {
+        if self.show_events || self.field_filter.is_some() {
+            return;
+        }
+        let mut start = 0;
+        for entry in &mut self.history {
+            let end = start
+                + if entry.expanded {
+                    entry.children.len()
+                } else {
+                    0
+                };
+            if self.history_scroll <= end {
+                if !entry.children.is_empty() {
+                    entry.expanded = !entry.expanded;
+                    self.history_scroll = start;
+                }
+                break;
+            }
+            start = end + 1;
+        }
+    }
+
+    pub fn filter_field(&mut self, field: Option<usize>) -> bool {
+        let path = match field {
+            Some(i) => self.fields.get(i).map(|field| field.path.clone()),
+            None if self.field_filter.is_some() => None,
+            None => self
+                .rows()
+                .nth(self.history_scroll)
+                .and_then(|(c, _)| (!c.path.is_empty()).then(|| c.path.clone())),
+        };
+        if self.field_filter.is_none() && path.is_none() {
+            return false;
+        }
+        self.field_filter = path.filter(|p| Some(p) != self.field_filter.as_ref());
+        self.show_events = false;
+        self.history_scroll = 0;
+        true
+    }
+
     pub fn toggle_history(&mut self) -> bool {
         if self.events.is_some() {
             self.show_events = !self.show_events;
+            self.field_filter = None;
             self.history_scroll = 0;
             return true;
         }
@@ -242,6 +351,7 @@ impl Pin {
             path: String::new(),
             text: event.text.clone(),
             transition: event.transition,
+            ..Change::default()
         }
     }
 
@@ -284,28 +394,41 @@ impl Pin {
                 action,
                 path: path.into(),
                 text,
-                transition: ActivityTransition::Other,
+                ..Change::default()
             },
         );
     }
 
     fn push(&mut self, event: bool, change: Change) {
-        let history = if event {
+        // Keep the selected row anchored when earlier updates queue up.
+        if event == self.show_events
+            && self.history_scroll > 0
+            && self
+                .field_filter
+                .as_ref()
+                .is_none_or(|path| change.matches(path).is_some())
+        {
+            self.history_scroll += 1;
+        }
+        if event {
             let Some(entries) = self.events.as_mut() else {
                 return;
             };
-            entries
+            if entries.len() == HISTORY {
+                entries.pop_back();
+            }
+            entries.push_front(change);
         } else {
-            &mut self.history
-        };
-        // Keep the same entry in view when reading older history.
-        if event == self.show_events && self.history_scroll > 0 {
-            self.history_scroll = (self.history_scroll + 1).min(HISTORY - 1);
+            // Evict entire updates. Keep the latest intact even if it alone
+            // exceeds the local field-change budget.
+            self.history_size += change.children.len().max(1);
+            while self.history_size > HISTORY
+                && let Some(old) = self.history.pop_back()
+            {
+                self.history_size -= old.children.len().max(1);
+            }
+            self.history.push_front(change);
         }
-        if history.len() == HISTORY {
-            history.pop_back();
-        }
-        history.push_front(change);
     }
 }
 

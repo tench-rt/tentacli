@@ -215,7 +215,8 @@ async fn activity_motion_links_routes_stops_and_player_actions_to_the_mover() ->
     let stopped = incoming(Opcode::SMSG_MONSTER_MOVE, &body).await?;
     let event = &activity(&stopped)[0];
     assert_eq!(event.kind, "MOVE_STOP");
-    assert!(event.object_only && event.text.contains("(1.0, 2.0, -3.0)"));
+    assert_eq!(event.group.as_ref().unwrap().action, "MOVEMENT");
+    assert!(!event.object_only && event.text.contains("(1.0, 2.0, -3.0)"));
     assert_eq!(event.objects, [0xF130_0000_0000_0007]);
     *body.last_mut().unwrap() = 0;
     let flags = body.len();
@@ -226,13 +227,17 @@ async fn activity_motion_links_routes_stops_and_player_actions_to_the_mover() ->
     let route = incoming(Opcode::SMSG_MONSTER_MOVE, &body).await?;
     let event = &activity(&route)[0];
     assert_eq!(event.kind, "MONSTER_MOVE");
-    assert!(event.object_only && event.text.contains("→ (2.0, 3.0, 4.0) · 1500 ms"));
+    assert!(!event.object_only && event.text.contains("→ (2.0, 3.0, 4.0) · 1500 ms"));
+    assert_eq!(
+        event.group.as_ref().unwrap().position.as_deref(),
+        Some("(2.0, 3.0, 4.0)")
+    );
     assert_eq!(route.field_bits(&event.path), Some(208..240));
     let mut transport = body.clone();
     transport.splice(4..4, [1, 21, 0xff]);
     let deck = incoming(Opcode::SMSG_MONSTER_MOVE_TRANSPORT, &transport).await?;
     let event = &activity(&deck)[0];
-    assert!(event.object_only && event.text.contains("on transport"));
+    assert!(!event.object_only && event.text.contains("on transport"));
     assert_eq!(event.objects, [0xF130_0000_0000_0007]);
     assert_eq!(deck.field_bits("transport_guid"), Some(32..48));
     assert_eq!(deck.field_bits(&event.path), Some(232..264));
@@ -246,13 +251,14 @@ async fn activity_motion_links_routes_stops_and_player_actions_to_the_mover() ->
     for (op, kind) in [
         (Opcode::MSG_MOVE_START_FORWARD, "FORWARD"),
         (Opcode::MSG_MOVE_SET_FACING, "TURN"),
+        (Opcode::MSG_MOVE_HEARTBEAT, "HEARTBEAT"),
     ] {
         let packet = incoming(op, &player).await?;
         let event = &activity(&packet)[0];
-        assert!(event.object_only && event.objects == [42]);
+        assert!(!event.object_only && event.objects == [42]);
+        assert_eq!(event.group.as_ref().unwrap().subject, 42);
         assert_eq!(event.kind, kind);
     }
-    assert!(activity(&incoming(Opcode::MSG_MOVE_HEARTBEAT, &player).await?).is_empty());
     Ok(())
 }
 
@@ -380,7 +386,7 @@ async fn activity_item_cast_has_separate_launch_and_per_target_misses() -> anyho
 }
 
 #[tokio::test]
-async fn activity_skips_hidden_casts_but_keeps_the_packet_and_each_miss() -> anyhow::Result<()> {
+async fn activity_groups_hidden_spells_separately_and_preserves_each_miss() -> anyhow::Result<()> {
     let mut header = vec![1, 42, 1, 42, 0];
     header.extend(56915u32.to_le_bytes());
     header.extend(0x40101u32.to_le_bytes()); // HIDDEN_COMBATLOG | UNKNOWN9 | NO_GCD
@@ -388,14 +394,16 @@ async fn activity_skips_hidden_casts_but_keeps_the_packet_and_each_miss() -> any
     let mut start = header.clone();
     start.extend([0; 4]);
     let packet = incoming(Opcode::SMSG_SPELL_START, &start).await?;
-    assert!(activity(&packet).is_empty());
+    let hidden = &activity(&packet)[0];
+    assert_eq!(hidden.kind, "HIDDEN_START");
+    assert_eq!(hidden.group.as_ref().unwrap().action, "HIDDEN_SPELL");
     assert_eq!(packet.content.body, start);
     assert_eq!(packet.field_bits("spell_id"), Some(40..72));
 
     let mut go = header.clone();
     go.extend([0; 6]); // no hits, misses or explicit targets
     let packet = incoming(Opcode::SMSG_SPELL_GO, &go).await?;
-    assert!(activity(&packet).is_empty());
+    assert_eq!(activity(&packet)[0].kind, "HIDDEN_GO");
     assert!(packet.content.json.contains("HIDDEN_COMBATLOG"));
     assert_eq!(packet.content.body, go);
     assert_eq!(packet.field_bits("cast_flags"), Some(72..104));
@@ -411,10 +419,11 @@ async fn activity_skips_hidden_casts_but_keeps_the_packet_and_each_miss() -> any
     header.extend([0; 4]);
     let packet = incoming(Opcode::SMSG_SPELL_GO, &header).await?;
     let events = activity(&packet);
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0].kind, "SPELL_MISS");
-    assert_eq!(events[0].objects, [42, 7]);
-    assert_eq!(packet.field_bits(&events[0].path), Some(216..224));
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].kind, "HIDDEN_GO");
+    assert_eq!(events[1].kind, "SPELL_MISS");
+    assert_eq!(events[1].objects, [42, 7]);
+    assert_eq!(packet.field_bits(&events[1].path), Some(216..224));
     Ok(())
 }
 
@@ -444,8 +453,7 @@ async fn activity_spell_results_do_not_infer_damage_from_cast_or_heal() -> anyho
 }
 
 #[tokio::test]
-async fn activity_periodic_health_effects_skip_power_and_preserve_wire_order() -> anyhow::Result<()>
-{
+async fn activity_periodic_health_and_power_effects_preserve_wire_order() -> anyhow::Result<()> {
     let mut body = vec![1, 21, 1, 20];
     body.extend(42u32.to_le_bytes());
     body.extend(3u32.to_le_bytes());
@@ -459,12 +467,20 @@ async fn activity_periodic_health_effects_skip_power_and_preserve_wire_order() -
     body.push(0);
     let packet = incoming(Opcode::SMSG_PERIODICAURALOG, &body).await?;
     let events = activity(&packet);
-    assert_eq!(events.len(), 2);
-    assert_eq!(events[0].kind, "PERIODIC_DMG");
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[0].kind, "PERIODIC_POWER");
+    assert!(events[0].text.contains("100 Mana"));
+    assert!(
+        events
+            .iter()
+            .all(|e| e.group.as_ref().unwrap().subject == 21)
+    );
     assert_eq!(events[0].objects, [20, 21]);
-    assert_eq!(events[1].kind, "PERIODIC_HEAL");
-    assert_eq!(packet.field_bits(&events[0].path), Some(224..256));
-    assert_eq!(packet.field_bits(&events[1].path), Some(424..456));
+    assert_eq!(events[1].kind, "PERIODIC_DMG");
+    assert_eq!(events[2].kind, "PERIODIC_HEAL");
+    assert_eq!(packet.field_bits(&events[0].path), Some(160..192));
+    assert_eq!(packet.field_bits(&events[1].path), Some(224..256));
+    assert_eq!(packet.field_bits(&events[2].path), Some(424..456));
     body[12] = 255;
     assert!(incoming(Opcode::SMSG_PERIODICAURALOG, &body).await.is_err());
     Ok(())
@@ -749,5 +765,66 @@ async fn activity_player_visibility_follows_wire_order_and_skips_self_npcs_and_r
     assert_eq!(activity(&left)[0].kind, "LEFT_VIEW");
     assert!(activity(&process(&ctx, Opcode::SMSG_DESTROY_OBJECT, &destroy).await?).is_empty());
     assert_eq!(activity(&first)[0].kind, "APPEARED");
+    Ok(())
+}
+
+#[tokio::test]
+async fn activity_aura_snapshot_keeps_stack_caster_duration_and_each_record_offset()
+-> anyhow::Result<()> {
+    let mut body = vec![1, 21, 4];
+    body.extend(2764u32.to_le_bytes());
+    body.extend([0x21, 70, 3, 1, 42]); // duration, level, stacks, packed caster
+    body.extend(12000u32.to_le_bytes());
+    body.extend(3500u32.to_le_bytes());
+    let single = incoming(Opcode::SMSG_AURA_UPDATE, &body).await?;
+    let entry = &activity(&single)[0];
+    assert_eq!(entry.kind, "AURA_UPDATE");
+    assert_eq!(entry.objects, [21, 42]);
+    assert_eq!(entry.group.as_ref().unwrap().subject, 21);
+    assert_eq!(single.field_bits("stacks_or_charges"), Some(72..80));
+    assert_eq!(single.field_bits("aura_duration"), Some(128..160));
+    body.extend([5, 17, 0, 0, 0, 0x09, 60, 2]); // no caster or duration
+    let snapshot = incoming(Opcode::SMSG_AURA_UPDATE_ALL, &body).await?;
+    let events = activity(&snapshot);
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].kind, "AURA_STATE");
+    assert_eq!(events[0].objects, [21, 42]);
+    assert_eq!(events[1].objects, [21]);
+    assert_eq!(snapshot.field_bits(&events[0].path), Some(24..56));
+    assert_eq!(snapshot.field_bits(&events[1].path), Some(168..200));
+    let json: Value = serde_json::from_str(&snapshot.content.json)?;
+    assert_eq!(json["aura_info"][0]["aura_duration"], 3500);
+    assert_eq!(json["aura_info"][1]["stacks_or_charges"], 2);
+    assert!(json["aura_info"][1].get("caster_guid").is_none());
+    let removed = incoming(Opcode::SMSG_AURA_UPDATE, &[1, 21, 4, 0, 0, 0, 0]).await?;
+    let entry = &activity(&removed)[0];
+    assert_eq!(entry.kind, "AURA_REMOVED");
+    assert_eq!(removed.field_bits(&entry.path), Some(16..24));
+    assert!(!removed.content.json.contains("aura_flags"));
+    assert!(
+        incoming(Opcode::SMSG_AURA_UPDATE, &body[..19])
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn activity_power_groups_absolute_values_and_spell_gains_by_recipient() -> anyhow::Result<()>
+{
+    let packet = incoming(Opcode::SMSG_POWER_UPDATE, &[1, 21, 3, 44, 0, 0, 0]).await?;
+    let value = &activity(&packet)[0];
+    assert!(value.text.contains("44 Energy"));
+    assert_eq!(value.group.as_ref().unwrap().subject, 21);
+    let mut body = vec![1, 21, 1, 20];
+    for v in [42u32, 0, 30] {
+        body.extend(v.to_le_bytes());
+    }
+    let packet = incoming(Opcode::SMSG_SPELLENERGIZELOG, &body).await?;
+    let gain = &activity(&packet)[0];
+    assert!(gain.text.contains("+30 Mana"));
+    assert_eq!(gain.objects, [20, 21]);
+    assert_eq!(gain.group.as_ref().unwrap().subject, 21);
+    assert_eq!(packet.field_bits(&gain.path), Some(96..128));
     Ok(())
 }

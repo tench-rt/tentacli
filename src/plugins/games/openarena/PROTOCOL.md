@@ -48,9 +48,13 @@ For other players, `PAIN` reports HP at the time of the hit.
   and `PgDn` to scroll through the bytes. `→` opens the JSON at that field,
   and `Esc` returns to the event. Green **+** marks an appearance,
   amber **−** a departure from view and red **×** a death or destruction.
+- Press `Enter` on a `MOVEMENT` group, then on a player to inspect each change.
+  Consecutive shots group by shooter and impacts by target.
 - `O` opens the visible entities. Find one with `/` and track it with `Enter`.
-  `H` switches between events and raw property changes. Each history keeps
-  the latest 256 entries per pin. Player slots can be reused, including zero.
+  `H` switches between events and property changes. Use `G` to expand an
+  update or `/` on a field to filter its history. Each pin keeps up to
+  256 events and a separate history of 256 field changes, retaining whole
+  updates. Player slots can be reused, including zero.
 - In either object tab, `X` excludes the selected ID and `Shift+X` excludes
   its type for this session. This pauses matching pins and hides their events.
   If only the killer is excluded, the victim's death and its cause remain
@@ -76,6 +80,24 @@ matching PK3. The session keeps a lookup for doors, buttons, lifts, teleporters
 and jump pads. `map_center` locates a brush on the map. Its network coordinates
 are offsets. `targets` and `triggered_by` describe static links. Only entities
 the server sends appear in the viewer. Missing map data leaves wire decoding intact.
+
+Pin a button, door, lift, teleporter or jump pad to follow its use. Each
+observed activation increments `activation_count` and updates `last_trigger_ms`
+with the server time in milliseconds. The count resets on a new gamestate or
+map restart. When the player is known, `last_actor` and `last_actor_id` identify them.
+
+- `ACTIVATED` marks the outward trip of a button, door or lift. The return
+  trip does not increment the count. The mover's trajectory carries no actor ID.
+- `JUMP_PAD` uses the player's `jump_pad_entity_id` when available. Otherwise,
+  Tentacli checks the player's position against jump pad bounds.
+- `TELEPORT_OUT` uses the departure position. `TELEPORT_IN` can also mean
+  a spawn, so it never increments a teleporter's count.
+
+Matches by map bounds are marked `inferred` in Activity and `map bounds` in
+`last_match`. They require a single matching trigger in the current or previous
+snapshot. A matched trigger appears in the event's `trigger_id` and can be
+selected with `F`. If the match is ambiguous, the original event stays visible
+without a trigger ID.
 
 On stock and custom maps, `description` explains standard OpenArena behavior
 using the object's class, spawn parameters and links. Authored text stays

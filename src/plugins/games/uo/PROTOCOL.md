@@ -41,9 +41,10 @@ follow that object.
 
 - `ENTER_WORLD` links to the local serial in `LOGIN_CONFIRM`. `MAP` shows
   the initial map and later changes.
-- `APPEARED` and `LEFT_VIEW` track mobiles entering or leaving view. Pin a
-  mobile in Object Observer or filter by its serial with `F` to see `MOVE`,
-  `RUN` and `TURN`. A step that changes facing generates one event. Repeated
+- `APPEARED` and `LEFT_VIEW` track mobiles entering or leaving view. Expand
+  `MOVEMENT` with `Enter`, then expand a mobile to see `MOVE`, `RUN` and
+  `TURN`. Each serial has its own row, even when names match.
+  A step that changes facing generates one event. Repeated
   positions and equipment refreshes without motion generate none. Name replies
   can fill in an earlier appearance in the viewer.
 - `RELOCATED` marks a jump of more than one tile in a full mobile update.
@@ -58,6 +59,8 @@ follow that object.
   information about damage.
 - `SWING` links the attacker and defender. `DAMAGE` identifies the recipient
   and highlights the amount, two bytes in 0x0B or one in 0xBF/0x22.
+- `VITALS` groups hit points, mana and stamina updates by serial.
+  `HEALTH_BAR` shows each poison or yellow bar indicator sent by the server.
 - An outgoing `DOUBLE_CLICK` shows `USE_REQUEST` for an item and `INTERACT`
   for a mobile. A mobile can be a player, creature or NPC. In
   [ServUO](https://github.com/ServUO/ServUO/blob/pub57/Server/Network/PacketHandlers.cs#L1605-L1639)

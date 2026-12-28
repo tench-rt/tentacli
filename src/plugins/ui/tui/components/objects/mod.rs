@@ -9,6 +9,7 @@ mod exclusions;
 mod observer;
 mod render;
 mod shortcuts;
+mod table;
 #[cfg(test)]
 mod tests;
 
@@ -22,6 +23,7 @@ use crate::plugins::ui::tui::events::traits::{
 use crate::plugins::ui::tui::traits::Focusable;
 pub use exclusions::Exclusions;
 use observer::Pin;
+use table::ObserverRows;
 
 type Key = (ServerLabel, u64);
 
@@ -85,6 +87,8 @@ pub struct Objects {
     pane: Pane,
     fields_area: Rect,
     history_area: Rect,
+    field_rows: ObserverRows,
+    history_rows: ObserverRows,
     page: usize,
 }
 
@@ -243,6 +247,8 @@ impl Objects {
 
     fn reset_scroll(&mut self) {
         self.field_scroll = 0;
+        self.field_rows = ObserverRows::default();
+        self.history_rows = ObserverRows::default();
         self.pane = Pane::Auto;
     }
 
@@ -263,11 +269,33 @@ impl Objects {
         }
         if let Some(code) = code {
             self.scroll(code, 3);
+        } else if self.observing
+            && !self.show_excluded
+            && let Some(pin) = self.pins.get_mut(self.current)
+        {
+            let (area, index, rows) = if fields {
+                (self.fields_area, &mut self.field_scroll, &self.field_rows)
+            } else {
+                (
+                    self.history_area,
+                    &mut pin.history_scroll,
+                    &self.history_rows,
+                )
+            };
+            if let Some(line) = event.row.checked_sub(area.y + 2)
+                && let Some(row) = rows.at_line(usize::from(line))
+            {
+                *index = row;
+            }
         }
     }
 
     fn scroll(&mut self, code: KeyCode, step: usize) {
-        let page = self.page.max(1);
+        let mut step = if matches!(code, KeyCode::PageUp | KeyCode::PageDown) {
+            self.page.max(1)
+        } else {
+            step
+        };
         let (index, last) = if self.show_excluded {
             (
                 &mut self.excluded_index,
@@ -278,22 +306,19 @@ impl Objects {
                 return;
             };
             if self.pane == Pane::State {
-                (
-                    &mut self.field_scroll,
-                    pin.fields.len().saturating_sub(page),
-                )
+                step = self.field_rows.step(self.field_scroll, step, code);
+                (&mut self.field_scroll, pin.fields.len().saturating_sub(1))
             } else {
-                let last = pin.entries().len().saturating_sub(page);
+                step = self.history_rows.step(pin.history_scroll, step, code);
+                let last = pin.rows().count().saturating_sub(1);
                 (&mut pin.history_scroll, last)
             }
         } else {
             (&mut self.selected, self.rows.len().saturating_sub(1))
         };
         *index = match code {
-            KeyCode::Down => (*index + step).min(last),
-            KeyCode::Up => index.saturating_sub(step),
-            KeyCode::PageDown => (*index + page).min(last),
-            KeyCode::PageUp => index.saturating_sub(page),
+            KeyCode::Down | KeyCode::PageDown => (*index + step).min(last),
+            KeyCode::Up | KeyCode::PageUp => index.saturating_sub(step),
             KeyCode::Home => 0,
             KeyCode::End => last,
             _ => *index,
@@ -471,6 +496,16 @@ impl EventHandler<KeyEvent> for Objects {
             return Ok(vec![]);
         }
         match event.code {
+            KeyCode::Esc
+                if self.observing
+                    && self
+                        .pins
+                        .get(self.current)
+                        .is_some_and(|p| p.field_filter.is_some()) =>
+            {
+                self.pins[self.current].filter_field(None);
+                self.history_rows.crop = 0;
+            }
             KeyCode::Esc | KeyCode::Char('o' | 'O') => self.close(),
             KeyCode::Tab | KeyCode::BackTab => {
                 self.observing = !self.observing;
@@ -488,12 +523,30 @@ impl EventHandler<KeyEvent> for Objects {
                 .await?;
             }
             KeyCode::Char('e' | 'E') => self.show_excluded = true,
+            KeyCode::Char('/') if self.observing => {
+                let field = (self.pane == Pane::State).then_some(self.field_scroll);
+                if self
+                    .pins
+                    .get_mut(self.current)
+                    .is_some_and(|pin| pin.filter_field(field))
+                {
+                    self.history_rows.crop = 0;
+                    self.pane = Pane::History;
+                }
+            }
+            KeyCode::Char('g' | 'G') if self.observing && self.pane != Pane::State => {
+                if let Some(pin) = self.pins.get_mut(self.current) {
+                    pin.toggle_group();
+                    self.history_rows.crop = 0;
+                }
+            }
             KeyCode::Char('h' | 'H') if self.observing => {
                 if self
                     .pins
                     .get_mut(self.current)
                     .is_some_and(Pin::toggle_history)
                 {
+                    self.history_rows.crop = 0;
                     self.pane = Pane::History;
                 }
             }

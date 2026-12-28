@@ -3,10 +3,11 @@ use ratatui::layout::{Constraint, Layout, Margin, Rect};
 use ratatui::prelude::{Color, Line, Span, Style, Stylize};
 use ratatui::symbols::border;
 use ratatui::widgets::{
-    Block, Borders, Cell, Clear, Paragraph, Row, Scrollbar, ScrollbarState, Table,
+    Block, Borders, Cell, Clear, Paragraph, Row, Scrollbar, ScrollbarState, Table, Wrap,
 };
 use std::time::Duration;
 
+use super::table::{ObserverRows, cells, column_widths, field_cell, path_height, value_height};
 use super::{Objects, Pane};
 use crate::plugins::ui::tui::components::help::Group;
 use crate::plugins::ui::tui::components::shortcuts::hints;
@@ -71,13 +72,6 @@ fn position(point: [f32; 3]) -> String {
         .join(", ")
 }
 
-fn field_path(path: &str, width: usize) -> String {
-    match path.char_indices().rev().nth(width.saturating_sub(2)) {
-        Some((index, _)) if index > 1 => format!("…{}", &path[index..]),
-        _ => path.to_owned(),
-    }
-}
-
 impl UIComponent for Objects {
     fn render(&mut self, frame: &mut Frame, rect: Rect) {
         if self.opened {
@@ -93,6 +87,10 @@ impl Objects {
         }
         // Rendering a different tab can resize the scrollable panes. Keep the
         // previous viewport for input arriving before the next normal frame.
+        let rows = (
+            std::mem::take(&mut self.field_rows),
+            std::mem::take(&mut self.history_rows),
+        );
         let viewport = (
             self.fields_area,
             self.history_area,
@@ -109,6 +107,7 @@ impl Objects {
             self.pane,
             self.field_scroll,
         ) = viewport;
+        (self.field_rows, self.history_rows) = rows;
         if let Some(offset) = history {
             self.pins[self.current].history_scroll = offset;
         }
@@ -489,14 +488,6 @@ impl Objects {
             return;
         };
         self.page = body.height.saturating_sub(3) as usize;
-        if self.pane == Pane::Auto {
-            self.pane = if pin.fields.len() > self.page && pin.entries().len() <= self.page {
-                Pane::State
-            } else {
-                Pane::History
-            };
-        }
-        let fields_active = self.pane == Pane::State;
         let active = self.filter == Some(pin.key);
         let (label, id) = pin.key;
         let mut info = vec![
@@ -529,24 +520,95 @@ impl Objects {
         info.push(Span::raw(format!(" · {id} · {label}")).fg(MUTED));
         frame.render_widget(Paragraph::new(Line::from(info)), summary);
 
-        if body.width >= 70 {
+        let split = body.width >= 70;
+        if split {
             [self.fields_area, self.history_area] =
                 Layout::horizontal([Constraint::Percentage(44), Constraint::Percentage(56)])
                     .spacing(1)
                     .areas(body);
-        } else if fields_active {
-            self.fields_area = body;
         } else {
+            self.fields_area = body;
             self.history_area = body;
         }
-        self.field_scroll = self
-            .field_scroll
-            .min(pin.fields.len().saturating_sub(self.page));
-        pin.history_scroll = pin
-            .history_scroll
-            .min(pin.entries().len().saturating_sub(self.page));
-
+        self.field_scroll = self.field_scroll.min(pin.fields.len().saturating_sub(1));
+        // Each card has two borders and two cells of padding.
+        let (state_width, value_width) = column_widths(
+            self.fields_area.width.saturating_sub(4 + 3),
+            pin.fields.iter().map(|f| (cells(&f.path), cells(&f.value))),
+        );
+        let state_lines = self.field_rows.measure(pin.fields.iter().map(|field| {
+            path_height(&field.path, state_width).max(value_height(&field.value, value_width))
+        }));
+        let history_inner = self.history_area.width.saturating_sub(4);
+        let time_width = if history_inner >= 64 { 12 } else { 8 };
+        let (event_width, change_width) = column_widths(
+            history_inner.saturating_sub(time_width + 4),
+            pin.rows().map(|(c, nested)| {
+                let key = if c.children.is_empty() {
+                    (cells(&c.path) + 2 * usize::from(nested)).max(c.action.len())
+                } else {
+                    13
+                };
+                (key, cells(&c.text))
+            }),
+        );
+        let history_lines = self.history_rows.measure(pin.rows().map(|(c, nested)| {
+            let key = if c.path.is_empty() { c.action } else { &c.path };
+            path_height(key, event_width - 2 * usize::from(nested))
+                .max(value_height(&c.text, change_width))
+        }));
+        let total = self.history_rows.offsets.len() - 1;
+        pin.history_scroll = pin.history_scroll.min(total.saturating_sub(1));
+        if self.pane == Pane::Auto {
+            self.pane = if state_lines > self.page && history_lines <= self.page {
+                Pane::State
+            } else {
+                Pane::History
+            };
+        }
+        let fields_active = self.pane == Pane::State;
+        if !split {
+            if fields_active {
+                self.history_area = Rect::default();
+            } else {
+                self.fields_area = Rect::default();
+            }
+        }
+        let filter = pin.field_filter.as_deref();
+        let long_filter = filter.filter(|path| cells(path) + 31 > self.history_area.width as usize);
+        let clipped = if fields_active {
+            pin.fields
+                .get(self.field_scroll)
+                .filter(|f| cells(&f.path) > state_width)
+                .map(|f| f.path.as_str())
+        } else {
+            pin.rows()
+                .nth(pin.history_scroll)
+                .filter(|(c, nested)| cells(&c.path) + 2 * usize::from(*nested) > event_width)
+                .map(|(c, _)| c.path.as_str())
+        }
+        .or(long_filter);
+        if let Some(path) = clipped {
+            let text = Paragraph::new(path).fg(PIN_FG).wrap(Wrap { trim: false });
+            let spare = summary.height - 1;
+            let height = text
+                .line_count(summary.width)
+                .min(usize::from(spare + body.height - 4)) as u16;
+            let extra = height.saturating_sub(spare);
+            for area in [&mut self.fields_area, &mut self.history_area] {
+                if area.width > 0 {
+                    area.y += extra;
+                    area.height -= extra;
+                }
+            }
+            self.page -= usize::from(extra);
+            frame.render_widget(
+                text,
+                Rect::new(summary.x, summary.y + 1, summary.width, height),
+            );
+        }
         if self.fields_area.width > 0 {
+            self.field_rows.layout(self.field_scroll, self.page);
             let title = if pin.visible {
                 "Current state"
             } else {
@@ -557,28 +619,30 @@ impl Objects {
                 self.fields_area,
                 title,
                 fields_active,
-                self.field_scroll,
-                pin.fields.len(),
+                &self.field_rows,
             );
-            let keys = pin.fields.iter().map(|f| f.path.len()).max().unwrap_or(0);
-            let width = keys.clamp(8, (area.width as usize * 2 / 5).max(8));
-            let rows = pin
+            let width = state_width;
+            let (rows, values): (Vec<_>, Vec<_>) = pin
                 .fields
                 .iter()
                 .enumerate()
-                .skip(self.field_scroll)
-                .take(self.page)
+                .skip(self.field_rows.visible.start)
+                .take(self.field_rows.visible.len())
                 .map(|(i, field)| {
                     let color = field
                         .changed
                         .filter(|_| pin.visible)
                         .map_or(Color::White, |t| heat(t.elapsed()));
-                    Row::new(vec![
-                        Cell::from(field_path(&field.path, width)).fg(MUTED),
-                        Cell::from(field.value.as_str()).fg(color).bold(),
-                    ])
-                    .bg(stripe(i))
-                });
+                    let row = Row::new([field_cell(&field.path, width, 0).fg(MUTED)])
+                        .height(self.field_rows.height(i))
+                        .bg(if fields_active && i == self.field_scroll {
+                            SELECTED_BG
+                        } else {
+                            stripe(i)
+                        });
+                    (row, Paragraph::new(field.value.as_str()).fg(color).bold())
+                })
+                .unzip();
             frame.render_widget(
                 Table::new(
                     rows,
@@ -588,19 +652,31 @@ impl Objects {
                 .column_spacing(3),
                 area,
             );
+            self.field_rows
+                .render_values(frame, area, value_width, values);
         }
         if self.history_area.width > 0 {
+            self.history_rows.layout(pin.history_scroll, self.page);
+            let title = if long_filter.is_some() {
+                "History · filtered".to_string()
+            } else if let Some(path) = filter {
+                format!("History · {path}")
+            } else if pin.show_events {
+                "Events".to_string()
+            } else {
+                "History".to_string()
+            };
             let area = card(
                 frame,
                 self.history_area,
-                if pin.show_events { "Events" } else { "History" },
+                &title,
                 !fields_active,
-                pin.history_scroll,
-                pin.entries().len(),
+                &self.history_rows,
             );
-            let entries = pin.entries();
-            if pin.show_events && entries.is_empty() {
-                let message = if pin.visible {
+            if total == 0 {
+                let message = if pin.field_filter.is_some() {
+                    "Waiting for field changes…"
+                } else if pin.visible {
                     "Waiting for activity…"
                 } else {
                     "Waiting for object…"
@@ -608,48 +684,63 @@ impl Objects {
                 frame.render_widget(Paragraph::new(message).fg(MUTED), area);
                 return;
             }
-            let keys = entries
-                .iter()
-                .map(|c| c.path.len().max(c.action.len()))
-                .max()
-                .unwrap_or(0);
-            let width = keys.clamp(9, (area.width as usize / 3).max(9));
-            let rows = entries
-                .iter()
+            let width = event_width;
+            let (rows, values): (Vec<_>, Vec<_>) = pin
+                .rows()
                 .enumerate()
-                .skip(pin.history_scroll)
-                .take(self.page)
-                .map(|(i, change)| {
+                .skip(self.history_rows.visible.start)
+                .take(self.history_rows.visible.len())
+                .map(|(i, (change, nested))| {
                     let color = match change.action {
                         "Removed" | "Gap" => Color::LightRed,
                         "Changed" => Color::Rgb(133, 201, 255),
                         _ => activity_color(change.transition),
                     };
-                    let action = if change.path.is_empty() {
-                        change.action.to_string()
+                    let action = if !change.children.is_empty() {
+                        let icon = if change.expanded { "▾" } else { "▸" };
+                        let count = change.children.len();
+                        let label = format!("{icon} {count} changes");
+                        Cell::from(if cells(&label) <= width {
+                            label
+                        } else {
+                            format!("{icon} ×{count}")
+                        })
                     } else {
-                        field_path(&change.path, width)
+                        let key = if change.path.is_empty() {
+                            change.action
+                        } else {
+                            &change.path
+                        };
+                        field_cell(key, width, 2 * usize::from(nested))
                     };
                     let value = match change.text.split_once(" → ") {
-                        Some((old, new)) => Line::from(vec![
-                            Span::raw(old).fg(MUTED),
-                            Span::raw(" → ").fg(PIN_FG),
-                            Span::raw(new).white().bold(),
-                        ]),
-                        None => Line::from(change.text.as_str()),
+                        Some((old, new)) if !change.text.contains('\n') => {
+                            Paragraph::new(Line::from(vec![
+                                Span::raw(old).fg(MUTED),
+                                Span::raw(" → ").fg(PIN_FG),
+                                Span::raw(new).white().bold(),
+                            ]))
+                        }
+                        _ => Paragraph::new(change.text.as_str()),
                     };
-                    Row::new(vec![
-                        Cell::from(change.time.as_str()).fg(MUTED),
-                        Cell::from(action).fg(color),
-                        Cell::from(value),
+                    let row = Row::new([
+                        Cell::from(if nested { "" } else { change.time.as_str() }).fg(MUTED),
+                        action.fg(color),
                     ])
-                    .bg(stripe(i))
-                });
+                    .height(self.history_rows.height(i))
+                    .bg(if !fields_active && i == pin.history_scroll {
+                        SELECTED_BG
+                    } else {
+                        stripe(i)
+                    });
+                    (row, value)
+                })
+                .unzip();
             frame.render_widget(
                 Table::new(
                     rows,
                     [
-                        Constraint::Length(if area.width >= 64 { 12 } else { 8 }),
+                        Constraint::Length(time_width),
                         Constraint::Length(width as u16),
                         Constraint::Fill(1),
                     ],
@@ -658,21 +749,17 @@ impl Objects {
                 .column_spacing(2),
                 area,
             );
+            self.history_rows
+                .render_values(frame, area, change_width, values);
         }
     }
 }
 
-fn card(
-    frame: &mut Frame,
-    rect: Rect,
-    title: &str,
-    active: bool,
-    start: usize,
-    total: usize,
-) -> Rect {
-    let count = rect.height.saturating_sub(3) as usize;
-    let end = (start + count).min(total);
-    let status = if total > count {
+fn card(frame: &mut Frame, rect: Rect, title: &str, active: bool, rows: &ObserverRows) -> Rect {
+    let start = rows.visible.start;
+    let end = rows.visible.end;
+    let total = rows.offsets.len() - 1;
+    let status = if total > rows.visible.len() {
         format!(" {}–{end}/{total} ", start + 1)
     } else {
         format!(" {total} ")
@@ -696,8 +783,8 @@ fn card(
     scrollbar(
         frame,
         Rect::new(rect.x, rect.y + 2, rect.width, rect.height - 3),
-        start,
-        total,
+        rows.offsets[start] + rows.crop,
+        rows.offsets[total],
     );
     area.inner(Margin {
         horizontal: 1,

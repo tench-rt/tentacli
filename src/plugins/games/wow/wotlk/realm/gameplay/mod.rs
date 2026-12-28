@@ -74,6 +74,8 @@ impl Processor for GameplayProcessor {
             Opcode::SMSG_SPELL_GO => |p| spell::SpellGo::unpack(p).map(drop),
             Opcode::SMSG_SPELLHEALLOG => |p| spell::HealLog::unpack(p).map(drop),
             Opcode::SMSG_PERIODICAURALOG => |p| combat::Periodic::unpack(p).map(drop),
+            Opcode::SMSG_POWER_UPDATE => |p| combat::PowerUpdate::unpack(p).map(drop),
+            Opcode::SMSG_SPELLENERGIZELOG => |p| combat::Energize::unpack(p).map(drop),
             Opcode::SMSG_SPELLLOGMISS => |p| combat::SpellMiss::unpack(p).map(drop),
             Opcode::SMSG_SPELLNONMELEEDAMAGELOG => |p| combat::SpellDamage::unpack(p).map(drop),
             Opcode::SMSG_SPELL_FAILURE => |p| combat::SpellFailure::unpack(p).map(drop),

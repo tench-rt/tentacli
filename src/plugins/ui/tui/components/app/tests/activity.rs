@@ -973,3 +973,133 @@ async fn history_cold_obituaries_apply_the_same_fallback_as_live_events() {
     // The full packet remains navigable with the excluded killer's ID.
     assert_eq!(app.log_viewer.history.count(0), 100);
 }
+
+#[tokio::test]
+async fn activity_live_group_grows_until_chat_and_rebuilds_after_exclusion() {
+    let mut app = match_viewer().await;
+    let movement = |id: u64| {
+        json!({"snapshot":{"entities":[{
+            "entity_id": id, "object_type":"Player", "name": if id == 0 { "Angel" } else { "Dark" },
+            "movement_change":"Running", "velocity_x":80
+        }]}})
+    };
+    add(&mut app, OA, "SVC_SNAPSHOT", movement(0)).await;
+    input(&mut app, KeyCode::Char('a')).await;
+    assert!(draw(&mut app, 240, 26).contains("Angel · Running"));
+    for id in [1, 0, 1] {
+        add(&mut app, OA, "SVC_SNAPSHOT", movement(id)).await;
+        let screen = draw(&mut app, 240, 26);
+        assert!(
+            screen.contains(&format!("MOVEMENT ×{}", app.log_viewer.history.count(1))),
+            "{screen}"
+        );
+    }
+    input(&mut app, KeyCode::Enter).await;
+    input(&mut app, KeyCode::Down).await;
+    input(&mut app, KeyCode::Enter).await;
+    input(&mut app, KeyCode::Down).await;
+    add(&mut app, OA, "SVC_SNAPSHOT", movement(0)).await;
+    assert_eq!(app.log_viewer.selected(), Some(0));
+    let screen = draw(&mut app, 240, 26);
+    assert!(
+        screen.contains("▾ MOVEMENT ×5") && screen.contains("▾ Angel ×3"),
+        "{screen}"
+    );
+    add(
+        &mut app,
+        OA,
+        "SVC_SERVER_COMMAND",
+        json!({"commands":[{"command":"chat","message":"hi"}]}),
+    )
+    .await;
+    add(&mut app, OA, "SVC_SNAPSHOT", movement(1)).await;
+    add(&mut app, OA, "SVC_SNAPSHOT", movement(1)).await;
+    input(&mut app, KeyCode::End).await;
+    let screen = draw(&mut app, 240, 26);
+    assert!(
+        screen.contains("MOVEMENT ×5") && screen.contains("CHAT") && screen.contains("MOVEMENT ×2"),
+        "{screen}"
+    );
+    for ch in ['o', 'x', 'o'] {
+        input(&mut app, KeyCode::Char(ch)).await;
+    }
+    let screen = draw(&mut app, 240, 26);
+    assert_eq!(screen.matches("▸ MOVEMENT ×2").count(), 2, "{screen}");
+    assert_eq!(app.log_viewer.history.count(1), 5);
+    assert_eq!(app.log_viewer.history.count(0), 8);
+}
+
+#[tokio::test]
+async fn activity_filtered_pages_keep_exact_event_and_break_at_reconnect() {
+    let mut app = match_viewer().await;
+    app.log_viewer.history.settings.memory_mib = 1;
+    let mut packet = snapshot();
+    packet.content.body.resize(12_000, 0);
+    for ms in 0..180 {
+        if ms == 100 {
+            app.log_viewer.history.reset_session(OA);
+        }
+        app.ingest(OA, ms, vec![OutputItem::Packet(packet.clone())])
+            .await;
+    }
+    assert!(app.log_viewer.history.usage().1 > 0);
+    let source = app.objects.source(OA).unwrap();
+    app.apply_filter(Some((OA, 1, source))).await.unwrap();
+    finish_search(&mut app).await;
+    input(&mut app, KeyCode::Char('a')).await;
+    let screen = draw(&mut app, 248, 26);
+    assert!(
+        screen.contains("FIRE_WEAPON ×100") && screen.contains("FIRE_WEAPON ×80"),
+        "{screen}"
+    );
+    let selected = app.log_viewer.jump(57).unwrap();
+    app.show_selection(selected).await.unwrap();
+    for index in 57..=60 {
+        assert_eq!(app.log_viewer.selected(), Some(index));
+        assert_eq!(
+            app.json_navigator.activity_path(),
+            Some("snapshot/entities/1/event")
+        );
+        assert!(highlighted(&mut app, MATCH_BG).contains("12"));
+        input(&mut app, KeyCode::Down).await;
+    }
+    input(&mut app, KeyCode::Left).await;
+    assert_eq!(app.log_viewer.selected(), Some(99));
+    input(&mut app, KeyCode::Left).await;
+    input(&mut app, KeyCode::Left).await;
+    input(&mut app, KeyCode::Left).await;
+    input(&mut app, KeyCode::Down).await;
+    assert_eq!(app.log_viewer.selected(), Some(179));
+}
+
+#[tokio::test]
+async fn activity_eviction_keeps_a_surviving_move_selected_inside_its_group() {
+    let mut app = match_viewer().await;
+    app.log_viewer.history.settings.mode = crate::plugins::utils::recording::Mode::Memory;
+    app.log_viewer.history.settings.memory_mib = 1;
+    let mut packet = Packet::default();
+    packet.set_packet_name("SVC_SNAPSHOT".into());
+    packet.set_json(json!({"snapshot":{"entities":[{"entity_id":0,"object_type":"Player","name":"Angel","movement_change":"Running","velocity_x":80}]}}).to_string());
+    packet.set_body(vec![0; 12000]);
+    for ms in 0..50 {
+        app.ingest(OA, ms, vec![OutputItem::Packet(packet.clone())])
+            .await;
+    }
+    input(&mut app, KeyCode::Char('a')).await;
+    let selected = app.log_viewer.jump(45).unwrap();
+    app.show_selection(selected).await.unwrap();
+    let before = app.log_viewer.history.discarded();
+    for ms in 50..60 {
+        app.ingest(OA, ms, vec![OutputItem::Packet(packet.clone())])
+            .await;
+    }
+    assert!(app.log_viewer.history.discarded() > before);
+    let screen = draw(&mut app, 230, 64);
+    assert!(
+        screen.contains("▾ Angel") && screen.contains("Angel · Running"),
+        "{screen}"
+    );
+    assert_eq!(app.log_viewer.selected(), Some(45));
+    input(&mut app, KeyCode::Down).await;
+    assert_eq!(app.log_viewer.selected(), Some(46));
+}
