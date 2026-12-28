@@ -26,8 +26,10 @@ pub(super) struct ItemPush {
 #[derive(Packet, BinRead, Serialize, FieldsMetadata)]
 #[br(little)]
 pub(super) struct Enchantment {
-    caster_guid: PackedGuid,
+    // Build 12340 sends the item owner first. The caster can be empty
+    // when the server reports an old enchantment being removed.
     target_guid: PackedGuid,
+    caster_guid: PackedGuid,
     item_entry: u32,
     enchantment_id: u32,
 }

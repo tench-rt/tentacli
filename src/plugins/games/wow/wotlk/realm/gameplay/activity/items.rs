@@ -29,10 +29,17 @@ pub(super) fn enchant(row: &Value) -> Option<Activity> {
     let caster = row["caster_guid"].as_u64()?;
     let target = row["target_guid"].as_u64()?;
     let enchant = named(row, "enchantment_id", "enchantment_name")?;
+    let participants = if caster == 0 {
+        format!("{} (owner)", label(row, target))
+    } else if caster == target || target == 0 {
+        label(row, caster)
+    } else {
+        format!("{} → {}", label(row, caster), label(row, target))
+    };
     Some(event(
         "ENCHANT",
         "enchantment_id",
-        format!("{enchant} · {} · {}", label(row, caster), item(row)?),
+        format!("{enchant} · {participants} · {}", item(row)?),
         &[caster, target],
     ))
 }

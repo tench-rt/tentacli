@@ -144,12 +144,38 @@ async fn activity_crafting_uses_explicit_results_and_keeps_each_created_entry() 
     log[14..18].copy_from_slice(&u32::MAX.to_le_bytes());
     assert!(incoming(Opcode::SMSG_SPELLLOGEXECUTE, &log).await.is_err());
 
-    let mut enchant = vec![1, 42, 1, 17];
-    enchant.extend([401u32, 100].into_iter().flat_map(u32::to_le_bytes));
-    let packet = incoming(Opcode::SMSG_ENCHANTMENTLOG, &enchant).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn activity_enchantment_reads_owner_before_caster_and_keeps_each_guid_range()
+-> anyhow::Result<()> {
+    // Two different packed sizes expose a swapped field or an incorrect byte range.
+    let mut body = vec![0x03, 0x34, 0x12, 0x01, 42];
+    body.extend([401u32, 100].into_iter().flat_map(u32::to_le_bytes));
+    let mut packet = incoming(Opcode::SMSG_ENCHANTMENTLOG, &body).await?;
+    let mut row: Value = serde_json::from_str(&packet.content.json)?;
+    assert_eq!(row["target_guid"], 0x1234);
+    assert_eq!(row["caster_guid"], 42);
+    assert_eq!(packet.field_bits("target_guid"), Some(0..24));
+    assert_eq!(packet.field_bits("caster_guid"), Some(24..40));
+    assert_eq!(packet.field_bits("item_entry"), Some(40..72));
+    row["object_names"] = serde_json::json!({"4660": "Rowan", "42": "Alder"});
+    packet.set_json(row.to_string());
     let event = &activity(&packet)[0];
     assert_eq!(event.kind, "ENCHANT");
-    assert_eq!(event.objects, [42, 17]);
+    assert_eq!(event.objects, [42, 0x1234]);
+    assert!(event.text.contains("Alder → Rowan"), "{}", event.text);
+    assert_eq!(packet.field_bits(&event.path), Some(72..104));
+
+    // Removing an old enchantment can leave the second packed GUID empty.
+    let mut clear = vec![1, 17, 0];
+    clear.extend_from_slice(&body[5..]);
+    let packet = incoming(Opcode::SMSG_ENCHANTMENTLOG, &clear).await?;
+    let event = &activity(&packet)[0];
+    assert_eq!(event.objects, [17]);
+    assert!(event.text.contains("Player #17 (owner)"), "{}", event.text);
+    assert_eq!(packet.field_bits("caster_guid"), Some(16..24));
     Ok(())
 }
 

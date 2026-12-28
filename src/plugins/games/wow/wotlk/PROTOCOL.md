@@ -74,7 +74,9 @@ creature names come from server replies.
 - `CREATE_ITEM` links to the item entry in a spell effect. `CRAFT` records
   delivery and quantity when the server sets the creation flag in
   `SMSG_ITEM_PUSH_RESULT`. Loot and purchases lack this flag. `ENCHANT`
-  links to the enchantment ID.
+  links to the enchantment ID. In `SMSG_ENCHANTMENTLOG`, the first packed
+  GUID identifies the item owner and the second identifies the caster.
+  Activity shows the caster pointing to the owner when they differ.
 - `GOSSIP`, `QUEST_LIST` and `VENDOR` identify the source of a menu.
   A game object can also provide a gossip menu. Outgoing requests and
   menu choices appear separately when recorded.
