@@ -20,6 +20,7 @@ pub mod events;
 mod save;
 #[cfg(all(test, any(feature = "uo", feature = "wow-wotlk", feature = "oa")))]
 mod tests;
+mod time;
 
 use crate::client::SharedContext;
 use crate::client::prelude::*;
@@ -49,6 +50,7 @@ pub struct App {
     // app components
     modal: Modal,
     save: save::Save,
+    time: time::TimeDialog,
     help: Option<Help>,
     missed: u64,
     objects: Objects,
@@ -66,7 +68,9 @@ impl App {
 
     fn editing(&self) -> bool {
         !self.modal.opened()
-            && (self.save.editing() || (!self.save.open && self.objects.searching()))
+            && (self.time.open
+                || self.save.editing()
+                || (!self.save.open && self.objects.searching()))
     }
 
     fn keyboard_help(&mut self) -> Help {
@@ -87,6 +91,7 @@ impl App {
             global.push(OBJECTS);
             self.objects.add_help(&mut help);
         }
+        help.section(Group::Time, self.time.shortcuts(), self.time.open);
         if self.save.recorder.is_some() {
             global.push(SAVE);
             help.section(Group::Save, self.save.shortcuts(), self.save.open);
@@ -110,6 +115,13 @@ impl App {
             self.help = Some(self.keyboard_help());
             return Ok(());
         }
+        if self.time.open && !self.modal.holds_focus() {
+            if self.time.key(event, &mut self.log_viewer) {
+                let selected = self.log_viewer.selected();
+                self.show_selection(selected).await?;
+            }
+            return Ok(());
+        }
         if !self.modal.holds_focus() && self.save.key(event) {
             return Ok(());
         }
@@ -121,6 +133,16 @@ impl App {
             self.filter().await?;
         } else if self.objects.holds_focus() {
             self.objects.emit_down(event).await?;
+        } else if matches!(event.code, KeyCode::Char('t' | 'T'))
+            && !self.json_navigator.holds_focus()
+        {
+            self.time.open();
+        } else if event.code == KeyCode::Esc
+            && !self.json_navigator.holds_focus()
+            && self.log_viewer.history.query.range.is_some()
+        {
+            let selected = self.log_viewer.set_range(None);
+            self.show_selection(selected).await?;
         } else if matches!(event.code, KeyCode::Char('a' | 'A')) && self.log_viewer.can_toggle() {
             let index = self.log_viewer.toggle();
             self.show_selection(index).await?;
@@ -220,6 +242,18 @@ impl App {
         moved
     }
 
+    fn poll_history(&mut self) -> bool {
+        let moved = self.log_viewer.poll();
+        if self.time.waiting
+            && !self.log_viewer.history.searching()
+            && self.help.is_none()
+            && !self.modal.opened()
+        {
+            return self.time.submit(&mut self.log_viewer) || moved;
+        }
+        moved
+    }
+
     #[cfg(all(test, any(feature = "uo", feature = "oa", feature = "wow-wotlk")))]
     async fn append(
         &mut self,
@@ -301,7 +335,7 @@ impl App {
                     },
                     scheduled = ticker.tick() => {
                         app.save.poll(false).await;
-                        selection_dirty |= app.log_viewer.poll();
+                        selection_dirty |= app.poll_history();
                         if std::mem::take(&mut selection_dirty) {
                             let selected = app.log_viewer.selected();
                             app.show_selection(selected).await?;
@@ -464,10 +498,10 @@ impl UIComponent for App {
             .append(&mut controls, hint_area.width);
         let remaining = hint_area.width.saturating_sub(controls.width() as u16);
         let mut hints = controls.spans;
-        hints.extend(
-            self.save
-                .hint(remaining, self.help.is_none() && !self.modal.opened()),
-        );
+        hints.extend(self.save.hint(
+            remaining,
+            self.help.is_none() && !self.modal.opened() && !self.time.open,
+        ));
         let history = &self.log_viewer.history;
         if let Some(error) = &history.error {
             hints.push(Span::raw(format!("  {error}")).fg(Color::LightRed));
@@ -509,6 +543,8 @@ impl UIComponent for App {
         if let Some(help) = &mut self.help {
             let anchor = if self.modal.opened() {
                 modal_layout
+            } else if self.time.open {
+                time::TimeDialog::area(rect)
             } else if self.save.open {
                 save::Save::area(rect)
             } else {
@@ -522,6 +558,13 @@ impl UIComponent for App {
                 Group::Viewer | Group::Observer | Group::Search | Group::Exclusions => {
                     let area = objects_layout();
                     self.objects.preview(frame, area, help.group());
+                    Some(area)
+                }
+                Group::Time => {
+                    let mut area = time::TimeDialog::area(rect);
+                    area.y = area.y.min(popup.y.saturating_sub(2).max(rect.y));
+                    self.time
+                        .render(frame, area, self.log_viewer.history.times());
                     Some(area)
                 }
                 Group::Save => {
@@ -547,6 +590,13 @@ impl UIComponent for App {
         // Server choices take precedence over browsing.
         if self.save.open {
             self.save.render(frame, save::Save::area(rect));
+        }
+        if self.time.open {
+            self.time.render(
+                frame,
+                time::TimeDialog::area(rect),
+                self.log_viewer.history.times(),
+            );
         }
         self.modal.render(frame, modal_layout);
     }
