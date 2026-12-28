@@ -19,18 +19,16 @@ use self::matches::Matches;
 use crate::client::{Activity, Echo, ObjectSource};
 use crate::events_runtime;
 use crate::plugins::tui::components::app::OutputItem;
-use crate::plugins::tui::components::filter_hint;
 use crate::plugins::tui::components::json_navigator::cursor::JsonCursor;
 use crate::plugins::tui::components::json_navigator::helpers::{
     ensure_visible, json_with_highlight,
 };
+use crate::plugins::tui::components::shortcuts::{INSPECT, OBJECTS, Shortcut, filter, shortcut};
 use crate::plugins::tui::events::traits::{
     EventHandler, EventSystem, EventsRuntime, WithEventSystem,
 };
 use crate::plugins::tui::layout::{Values, split_horizontal};
-use crate::plugins::tui::theme::{
-    KEY_BTN_BG, KEY_BTN_FG, MUTED, PIN_FG, TITLE_BG, TITLE_FG, match_style,
-};
+use crate::plugins::tui::theme::{MUTED, PIN_FG, TITLE_BG, TITLE_FG, match_style};
 use crate::plugins::tui::traits::{Focusable, UIComponent};
 
 #[derive(Default)]
@@ -62,6 +60,55 @@ impl JsonNavigator {
         }
         self.source?
             .selected_id(&self.cursor.origin, &self.cursor.current_path()?)
+    }
+
+    fn navigation(&self) -> Vec<Shortcut> {
+        let mut keys = Vec::new();
+        if self.activity.is_some() {
+            keys.push(shortcut("Esc", "Back to event"));
+        }
+        keys.extend([
+            shortcut("↑↓", "Move").explain("Move between fields"),
+            shortcut("→", "Enter").explain("Enter the selected field"),
+            shortcut("←", "Up/exit").explain("Parent field or log"),
+            shortcut("Home/End", "First/last").explain("First or last field"),
+        ]);
+        if self.activity.is_some() {
+            keys.push(shortcut("PgUp/Dn", "Scroll HEX"));
+        }
+        keys
+    }
+
+    pub fn shortcuts(&self) -> Vec<Shortcut> {
+        let mut keys = self.navigation();
+        if self.source.is_some() {
+            keys.push(filter(
+                self.filter_id.is_some() && self.filter_id == self.selected_id(),
+            ));
+        }
+        keys
+    }
+
+    fn controls(&self, width: u16) -> Line<'static> {
+        let mut line = Line::default();
+        if let Some(id) = self.selected_id() {
+            let active = Some(id) == self.filter_id;
+            if filter(active).append(&mut line, width) && !active {
+                let id = Span::raw(format!("0x{id:08X} "));
+                if line.width() + id.width() <= usize::from(width) {
+                    line.spans.push(id);
+                }
+            }
+        }
+        OBJECTS.append(&mut line, width);
+        if self.nav_active {
+            for key in self.navigation() {
+                key.append(&mut line, width);
+            }
+        } else {
+            INSPECT.append(&mut line, width);
+        }
+        line
     }
 
     fn render_hex(&mut self, frame: &mut Frame, area: Rect, in_match: bool) {
@@ -168,48 +215,18 @@ impl JsonNavigator {
     }
 }
 
-impl UIComponent for JsonNavigator {
-    fn render(&mut self, frame: &mut Frame, rect: Rect) {
+impl JsonNavigator {
+    pub fn layout(rect: Rect) -> [Rect; 2] {
         let total = rect.width;
         let hex_width = (total / 2).clamp(24, 58).min(total);
 
-        let [left, right] = split_horizontal(rect, Values::Lengths([total - hex_width, hex_width]));
+        split_horizontal(rect, Values::Lengths([total - hex_width, hex_width]))
+    }
+}
 
-        let instructions = if self.activity.is_some() && self.nav_active {
-            Line::from(vec![
-                Span::raw(" Esc ").fg(KEY_BTN_FG).bg(KEY_BTN_BG).bold(),
-                Span::raw(" Back to event  ↑↓ Move  ←→ Navigate"),
-            ])
-        } else if self.activity.is_some() {
-            Line::from(vec![
-                Span::raw(" → ").fg(KEY_BTN_FG).bg(KEY_BTN_BG).bold(),
-                Span::raw(" Inspect packet"),
-            ])
-        } else if self.nav_active {
-            Line::from(vec![
-                Span::raw(" ↑↓ ").fg(KEY_BTN_FG).bg(KEY_BTN_BG).bold(),
-                Span::raw(" Move "),
-                Span::raw(" → ").fg(KEY_BTN_FG).bg(KEY_BTN_BG).bold(),
-                Span::raw(" Enter "),
-                Span::raw(" ← ").fg(KEY_BTN_FG).bg(KEY_BTN_BG).bold(),
-                Span::raw(" Up/exit"),
-            ])
-        } else {
-            Line::from(vec![
-                Span::styled(
-                    "To enter NAV mode use ",
-                    Style::new().add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    "<ArrowRight>",
-                    Style::new()
-                        .fg(KEY_BTN_FG)
-                        .bg(KEY_BTN_BG)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(" then arrows", Style::new().add_modifier(Modifier::BOLD)),
-            ])
-        };
+impl UIComponent for JsonNavigator {
+    fn render(&mut self, frame: &mut Frame, rect: Rect) {
+        let [left, right] = Self::layout(rect);
 
         let path_line = if let Some(OutputItem::Packet(packet)) = &self.output_item {
             let path_title = if self.nav_active {
@@ -230,39 +247,7 @@ impl UIComponent for JsonNavigator {
             None
         };
 
-        let mut controls = Line::from(vec![
-            Span::raw(" O ").fg(KEY_BTN_FG).bg(KEY_BTN_BG).bold(),
-            Span::raw(" Objects "),
-        ]);
-        if let Some(id) = self.selected_id() {
-            let active = Some(id) == self.filter_id;
-            let mut label = format!(" {} ", filter_hint(active));
-            let width = left.width.saturating_sub(2) as usize;
-            if controls.width() + 3 + label.len() > width {
-                controls.spans.clear();
-            }
-            controls
-                .spans
-                .push(Span::raw(" F ").fg(KEY_BTN_FG).bg(KEY_BTN_BG).bold());
-            let id = format!("0x{id:08X} ");
-            if !active && controls.width() + label.len() + id.len() <= width {
-                label.push_str(&id);
-            }
-            controls.spans.push(Span::raw(label));
-        }
-        if instructions.width() + controls.width() < left.width as usize {
-            controls.spans.extend(instructions.spans);
-            let edges = Span::raw(" Home/End ").fg(KEY_BTN_FG).bg(KEY_BTN_BG).bold();
-            if self.nav_active && controls.width() + edges.width() < left.width as usize {
-                controls.spans.push(edges);
-            }
-        } else if controls.width() + 8 <= left.width as usize {
-            controls.spans.push(Span::raw(if self.nav_active {
-                "← Back"
-            } else {
-                "→ NAV"
-            }));
-        }
+        let controls = self.controls(left.width.saturating_sub(2));
         let mut left_block = Block::bordered()
             .title_bottom(controls.centered())
             .border_set(border::ROUNDED);

@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 mod exclusions;
 mod observer;
 mod render;
+mod shortcuts;
 #[cfg(test)]
 mod tests;
 
@@ -24,7 +25,7 @@ use observer::Pin;
 
 type Key = (ServerLabel, u64);
 
-#[derive(Default, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 enum Pane {
     #[default]
     Auto,
@@ -156,15 +157,17 @@ impl Objects {
         for pin in &mut self.pins {
             pin.drain();
         }
+        if self.opened && !self.observing && !self.show_excluded {
+            self.refresh_if_due();
+        }
+    }
+
+    fn refresh_if_due(&mut self) {
         // A busy world can send many updates per frame. Only rebuild summaries
         // when the table is on screen, at most ten times per second.
-        if self.opened
-            && !self.observing
-            && !self.show_excluded
-            && self.dirty
-            && self
-                .refreshed
-                .is_none_or(|t| t.elapsed() >= Duration::from_millis(100))
+        if self
+            .refreshed
+            .is_none_or(|t| self.dirty && t.elapsed() >= Duration::from_millis(100))
         {
             self.refresh();
         }
@@ -172,19 +175,27 @@ impl Objects {
 
     fn refresh(&mut self) {
         self.dirty = true;
+        let Ok(ctx) = self.context.try_read() else {
+            return;
+        };
+        let rows = self.list_rows(&ctx);
+        drop(ctx);
+        self.update_rows(rows);
+    }
+
+    fn list_rows(&self, ctx: &CtxMap) -> Vec<Row> {
         let mut rows = Vec::new();
-        {
-            let Ok(ctx) = self.context.try_read() else {
-                return;
-            };
-            for (&label, source) in &self.sources {
-                rows.extend(
-                    (source.list)(&ctx)
-                        .into_iter()
-                        .map(|object| Row { label, object }),
-                );
-            }
+        for (&label, source) in &self.sources {
+            rows.extend(
+                (source.list)(ctx)
+                    .into_iter()
+                    .map(|object| Row { label, object }),
+            );
         }
+        rows
+    }
+
+    fn update_rows(&mut self, mut rows: Vec<Row>) {
         let selected = self
             .focus_id
             .take()
@@ -393,13 +404,22 @@ impl Objects {
                 self.searching = false;
                 self.search.clear();
             }
-            KeyCode::Enter => self.searching = false,
+            KeyCode::Tab => {
+                self.searching = false;
+                return;
+            }
             KeyCode::Backspace => {
-                self.search.pop();
+                if self.search.pop().is_none() {
+                    return;
+                }
             }
             KeyCode::Char(ch) if self.search.len() < 128 => self.search.push(ch),
-            _ => return,
+            _ => return self.scroll(code, 1),
         }
+        // A new query starts at the first match. Never open a previous result
+        // if refresh has to wait for a live update to release the context.
+        self.rows.clear();
+        self.focus_id = None;
         self.selected = 0;
         self.refresh();
     }
@@ -436,8 +456,15 @@ impl WithEventSystem for Objects {
 impl EventHandler<KeyEvent> for Objects {
     async fn callback(&mut self, event: KeyEvent) -> anyhow::Result<Vec<Echo>> {
         if self.searching {
-            self.search_key(event.code);
-            return Ok(vec![]);
+            if event.code != KeyCode::Enter {
+                self.search_key(event.code);
+                return Ok(vec![]);
+            }
+            // Typing never waits for a writer, but Enter needs the latest query's results.
+            if self.rows.is_empty() && self.dirty {
+                let rows = self.list_rows(&*self.context.read().await);
+                self.update_rows(rows);
+            }
         }
         if self.show_excluded {
             self.excluded_key(event.code).await?;
@@ -484,9 +511,15 @@ impl EventHandler<KeyEvent> for Objects {
                         .pins
                         .get(self.current)
                         .is_some_and(|pin| pin.key == key);
+                    if self.observing {
+                        self.searching = false;
+                    }
                 }
             }
-            KeyCode::Char('/') if !self.observing => self.searching = true,
+            KeyCode::Char('/') if !self.observing => {
+                self.searching = true;
+                self.selected = 0;
+            }
             KeyCode::Char('c' | 'C') => {
                 if !self.observing {
                     self.search.clear();

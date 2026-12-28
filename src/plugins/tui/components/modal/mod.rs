@@ -15,11 +15,11 @@ use crate::client::prelude::*;
 use crate::events_runtime;
 use crate::plugins::tui::components::app::events::ChoicesEvent;
 use crate::plugins::tui::components::list::{ItemType, StyledList};
+use crate::plugins::tui::components::shortcuts::{Shortcut, hints, shortcut};
 use crate::plugins::tui::events::traits::{
     EventHandler, EventSystem, EventsRuntime, WithEventSystem,
 };
 use crate::plugins::tui::layout::center;
-use crate::plugins::tui::theme::{KEY_BTN_BG, KEY_BTN_FG};
 use crate::plugins::tui::traits::{Focusable, UIComponent};
 
 #[derive(Default)]
@@ -31,6 +31,18 @@ pub struct Modal {
 }
 
 impl Modal {
+    pub fn shortcuts(&self) -> Vec<Shortcut> {
+        let mut keys = vec![
+            shortcut("↑↓", "Select"),
+            shortcut("Enter", "Confirm").hint_if(self.list.selected().is_some()),
+        ];
+        if self.list.markable() {
+            keys.push(shortcut("Space", "Mark"));
+        }
+        keys.push(shortcut("Home/End", "First/last"));
+        keys
+    }
+
     pub fn set_items(&mut self, items: ChoiceItems) {
         self.list.set_items(
             ItemType::Message(MsgType::default()),
@@ -62,58 +74,7 @@ impl Modal {
 impl UIComponent for Modal {
     fn render(&mut self, frame: &mut Frame, rect: Rect) {
         if self.opened() {
-            let instructions = {
-                let mut items = vec![
-                    Span::styled(
-                        "To navigate use ",
-                        Style::new().add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(
-                        "<ArrowDn>",
-                        Style::new()
-                            .fg(KEY_BTN_FG)
-                            .bg(KEY_BTN_BG)
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(" and ", Style::new().add_modifier(Modifier::BOLD)),
-                    Span::styled(
-                        "<ArrowUp>",
-                        Style::new()
-                            .fg(KEY_BTN_FG)
-                            .bg(KEY_BTN_BG)
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                ];
-
-                if self.list.selected().is_some() {
-                    items.extend_from_slice(&[
-                        Span::styled(
-                            ", to confirm press ",
-                            Style::new().add_modifier(Modifier::BOLD),
-                        ),
-                        Span::styled(
-                            "<Enter>",
-                            Style::new()
-                                .fg(KEY_BTN_FG)
-                                .bg(KEY_BTN_BG)
-                                .add_modifier(Modifier::BOLD),
-                        ),
-                    ]);
-                }
-
-                if self.list.markable() {
-                    items.extend_from_slice(&[
-                        Span::styled(", to mark use ", Style::new().add_modifier(Modifier::BOLD)),
-                        Span::styled(
-                            "<Space>",
-                            Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
-                        ),
-                    ]);
-                }
-
-                Line::from(items)
-            };
-
+            let instructions = hints(self.shortcuts(), rect.width.saturating_sub(2));
             let title = Line::from(
                 Span::raw(&self.title)
                     .fg(Color::LightRed)
@@ -123,7 +84,7 @@ impl UIComponent for Modal {
 
             let block = Block::bordered()
                 .title(title.centered())
-                .title_bottom(instructions.centered())
+                .title_bottom(instructions)
                 .border_set(border::ROUNDED);
 
             frame.render_widget(Clear, rect);

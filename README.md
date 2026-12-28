@@ -6,7 +6,11 @@ Inspect decoded fields alongside packet bytes in [**WoW WotLK**](src/plugins/wow
 
 ![Filtering packets by GUID and tracking an NPC in Tentacli's Object Viewer and Object Observer](https://github.com/user-attachments/assets/75445232-e7ce-4ebf-b109-a9a29fc2fffe)
 
-Press `O` to browse objects, `Space` to pin one and `Tab` to follow its changes. Use `X` to exclude an object, `Shift+X` for its type and `E` to restore exclusions. On a GUID, serial or entity ID, `F` filters the log and `Esc` clears it. In OpenArena, `A` switches between packets and match activity.
+Press `F1` or `?` for keyboard shortcuts. In text fields, use `F1` so you can still type `?`. Click a tab or use `↑` and `↓` to switch groups. A matching border highlights the selected panel while the rest of the interface dims. Global shows app-wide shortcuts without changing the background. Use `Page Up` and `Page Down` to see more commands, then press `Esc` to return.
+
+Press `O` to browse objects and `/` to search by name or ID. The first match is selected as you type. Use `↑` and `↓` to choose another match. Press `Enter` to pin and inspect it, `Tab` to keep the filtered list or `Esc` to clear the search.
+
+In the object list, use `Space` to pin an object and `Tab` to follow its changes. Use `X` to exclude an object, `Shift+X` for its type and `E` to restore exclusions. On a GUID, serial or entity ID, `F` filters the log and `Esc` clears it. In OpenArena, `A` switches between packets and match activity.
 
 Press `Ctrl+S` to [save a session and replay it offline](src/plugins/recording/README.md) with the original packet timing.
 
