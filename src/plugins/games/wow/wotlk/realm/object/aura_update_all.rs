@@ -22,12 +22,18 @@ struct AuraInfo {
     aura_id: u32,
     aura_flags: AuraFlags,
     aura_level: u8,
+    // Build 12340 sends a stack count or proc charges before the optional caster.
+    stacks_or_charges: u8,
     #[br(if(!aura_flags.contains(AuraFlags::NOT_CASTER)))]
-    caster_guid: PackedGuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    caster_guid: Option<PackedGuid>,
+    // Both durations are in milliseconds.
     #[br(if(aura_flags.contains(AuraFlags::DURATION)))]
-    aura_max_duration: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    aura_max_duration: Option<u32>,
     #[br(if(aura_flags.contains(AuraFlags::DURATION)))]
-    aura_duration: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    aura_duration: Option<u32>,
 }
 
 pub struct Handler;

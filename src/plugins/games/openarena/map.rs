@@ -44,6 +44,19 @@ pub struct Brush {
     pub name: String,
     pub center: [f32; 3],
     pub details: Fields,
+    bounds: Bounds,
+}
+
+impl Brush {
+    // PM_CheckDuck uses a 30×30 standing hull, from -24 to +32 on Z.
+    // Model bounds only approximate contact with the actual brush planes.
+    pub fn overlaps_player(&self, point: [f32; 3], offset: [f32; 3]) -> bool {
+        (0..3).all(|axis| {
+            let p = point[axis] - offset[axis];
+            p + [15., 15., 32.][axis] >= self.bounds.mins[axis]
+                && p - [15., 15., 24.][axis] <= self.bounds.maxs[axis]
+        })
+    }
 }
 
 #[derive(BinRead)]
@@ -83,12 +96,13 @@ struct Bounds {
     maxs: [f32; 3],
 }
 
-fn center(models: &[u8], index: u16) -> Option<[f32; 3]> {
+fn model_bounds(models: &[u8], index: u16) -> Option<Bounds> {
     // dmodel_t has two vec3 bounds followed by four 32-bit surface/brush indices.
     let start = usize::from(index) * 40;
     let bounds = Bounds::read(&mut Cursor::new(models.get(start..start + 40)?)).ok()?;
-    let center = std::array::from_fn(|i| (bounds.mins[i] + bounds.maxs[i]) * 0.5);
-    center.iter().all(|n| n.is_finite()).then_some(center)
+    (0..3)
+        .all(|i| bounds.mins[i] <= bounds.maxs[i] && (bounds.mins[i] + bounds.maxs[i]).is_finite())
+        .then_some(bounds)
 }
 
 type Entity<'a> = BTreeMap<&'a str, &'a str>;
@@ -275,9 +289,10 @@ pub fn read(mut file: impl Read, checksum: Option<i32>) -> Result<MapData> {
         let Ok(index) = model.parse::<u16>() else {
             continue;
         };
-        let Some(center) = center(&models, index) else {
+        let Some(bounds) = model_bounds(&models, index) else {
             continue;
         };
+        let center = std::array::from_fn(|i| (bounds.mins[i] + bounds.maxs[i]) * 0.5);
         let mut details = Fields::new();
         let related = |key, other| {
             entity
@@ -332,6 +347,7 @@ pub fn read(mut file: impl Read, checksum: Option<i32>) -> Result<MapData> {
             index,
             Brush {
                 name: name(entity),
+                bounds,
                 center,
                 details,
             },

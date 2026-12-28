@@ -4,6 +4,8 @@ use std::io::Write;
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
+mod triggers;
+
 fn bsp() -> Vec<u8> {
     let text = br#"
     { "classname" "worldspawn" }

@@ -938,6 +938,16 @@ pub enum ActivityTransition {
     Other,
 }
 
+/// Consecutive observations with the same action can share a summary.
+/// The subject is the object being updated, independent of other participants.
+#[derive(Clone)]
+pub struct ActivityGroup {
+    pub action: &'static str,
+    pub subject: u64,
+    pub name: String,
+    pub position: Option<String>,
+}
+
 /// One observation in a decoded packet. The path uses the same keys as
 /// offsets_info. Object IDs are scoped to this event, even in a batch.
 #[derive(Clone, Default)]
@@ -955,6 +965,7 @@ pub struct Activity {
     pub awaiting_name: Option<u64>,
     /// Show frequent updates in Object Observer and when filtering by object.
     pub object_only: bool,
+    pub group: Option<Box<ActivityGroup>>,
     /// Participant types at the time of this event, including unnamed items.
     pub object_types: Cow<'static, [&'static str]>,
     /// A standalone observation that still applies when a participant is
@@ -963,6 +974,21 @@ pub struct Activity {
 }
 
 impl Activity {
+    pub fn group_by(
+        &mut self,
+        action: &'static str,
+        subject: u64,
+        name: String,
+        position: Option<String>,
+    ) {
+        self.group = Some(Box::new(ActivityGroup {
+            action,
+            subject,
+            name,
+            position,
+        }));
+    }
+
     /// Keep a single occurrence when the source, caster or target coincide.
     pub fn participant(&mut self, id: u64, kind: Option<&'static str>) {
         if !self.objects.contains(&id) {

@@ -110,7 +110,26 @@ impl Objects {
         let state = self.pane == Pane::State;
         let mut keys = vec![shortcut("Tab", "Viewer").explain("Switch to Object Viewer")];
         if let Some(pin) = pin {
-            keys.push(shortcut("H", pin.history_hint()));
+            if !pin.history_hint().is_empty() {
+                keys.push(shortcut("H", pin.history_hint()));
+            }
+            if !state && !pin.show_events && pin.field_filter.is_none() {
+                keys.push(
+                    shortcut("G", "Expand/fold").explain("Expand or fold changes from one update"),
+                );
+            }
+            keys.push(
+                shortcut(
+                    "/",
+                    if pin.field_filter.is_some() && !state {
+                        "All fields"
+                    } else {
+                        "Filter field"
+                    },
+                )
+                .explain("Show changes to the selected field only, or clear the field filter")
+                .hint_if(state || !pin.show_events),
+            );
         }
         keys.extend([
             filter(active).hint_if(pin.is_some()),
@@ -147,7 +166,14 @@ impl Objects {
             shortcut("C", "Reset filter").hint_if(self.filter.is_some() && !active),
             shortcut("PgUp/Dn", "Page").hint_if(pin.is_some()),
             shortcut("Home/End", "Top/bottom").hint_if(pin.is_some()),
-            shortcut("Esc", "Close"),
+            shortcut(
+                "Esc",
+                if pin.is_some_and(|p| p.field_filter.is_some()) {
+                    "Clear field"
+                } else {
+                    "Close"
+                },
+            ),
             shortcut("E", "Exclusions"),
         ]);
         keys

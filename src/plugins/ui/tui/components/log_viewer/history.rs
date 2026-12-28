@@ -5,7 +5,7 @@ use anyhow::Result;
 use chrono::{Local, TimeZone};
 use crossterm::event::KeyCode;
 use ratatui::widgets::ListItem;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::mem::size_of;
 use std::sync::Arc;
 use tokio::sync::oneshot;
@@ -20,6 +20,8 @@ use crate::client::{
 };
 use crate::plugins::ui::tui::components::{app::OutputItem, list::ItemType, objects::Exclusions};
 use crate::plugins::utils::recording::{Mode, Settings};
+
+mod tree;
 
 /// Inclusive bounds in the same Unix milliseconds as the stored rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,15 +105,10 @@ impl Row {
         }
     }
 
-    fn item(&self, event: Option<&Activity>) -> ListItem<'static> {
+    fn packet_item(&self) -> ListItem<'static> {
         let time = time(self.timestamp);
         let text = match &self.item {
-            OutputItem::Packet(p) => {
-                if let Some(event) = event {
-                    return activity::item(&time, p.metadata.packet_type, event);
-                }
-                p.metadata.packet_name.clone()
-            }
+            OutputItem::Packet(p) => p.metadata.packet_name.clone(),
             OutputItem::Message(m) => m.text.clone(),
         };
         LogViewer::make_item(self.kind(), text, format!("[{time}]"))
@@ -129,16 +126,6 @@ impl Row {
             })
     }
 
-    fn counts(&self, query: &Query) -> [usize; 2] {
-        if !query.includes(self.timestamp) {
-            return [0; 2];
-        }
-        [
-            usize::from(query.matches(self.label, &self.ids)),
-            self.visible(query).count(),
-        ]
-    }
-
     // Charge owned capacities, including field-name allocations in both maps.
     // The limit concerns retained history, not the current packet being parsed.
     pub(super) fn cost(&self) -> usize {
@@ -149,6 +136,11 @@ impl Row {
         fn event_size(a: &Activity) -> usize {
             a.text.capacity()
                 + a.path.capacity()
+                + a.group.as_deref().map_or(0, |group| {
+                    size_of_val(group)
+                        + group.name.capacity()
+                        + group.position.as_ref().map_or(0, String::capacity)
+                })
                 + a.objects.capacity() * 8
                 + match &a.object_types {
                     std::borrow::Cow::Owned(types) => types.capacity() * size_of::<&str>(),
@@ -233,11 +225,51 @@ impl Page {
             })
     }
 
-    fn counts(&self, query: &Query) -> [usize; 2] {
-        self.rows.iter().fold([0; 2], |[a, b], row| {
-            let [p, e] = row.counts(query);
-            [a + p, b + e]
-        })
+    fn counts(&self, query: &Query) -> Counts {
+        let mut counts = Counts::default();
+        for row in self.rows.iter().filter(|row| query.includes(row.timestamp)) {
+            counts.rows[0] += usize::from(query.matches(row.label, &row.ids));
+            for (_, event) in row.visible(query) {
+                counts.event(row.label, event);
+            }
+        }
+        counts
+    }
+}
+
+// A filtered page often contains only one mover. Its whole contribution to
+// a group can then be read from the index without decoding the packets.
+#[derive(Clone, Default)]
+pub(super) struct Counts {
+    rows: [usize; 2],
+    uniform: Option<Arc<(ServerLabel, String, u64)>>,
+}
+
+impl Counts {
+    pub(super) fn packets(n: usize) -> Self {
+        Self {
+            rows: [n, 0],
+            uniform: None,
+        }
+    }
+
+    fn event(&mut self, label: ServerLabel, event: &Activity) {
+        self.add(
+            label,
+            event.group.as_ref().map(|g| (g.action, g.subject)),
+            1,
+        );
+    }
+
+    pub(super) fn add(&mut self, label: ServerLabel, group: Option<(&str, u64)>, n: usize) {
+        if self.rows[1] == 0 {
+            self.uniform = group.map(|(action, id)| Arc::new((label, action.to_owned(), id)));
+        } else if let Some((source, action, id)) = self.uniform.as_deref()
+            && (*source != label || group != Some((action.as_str(), *id)))
+        {
+            self.uniform = None;
+        }
+        self.rows[1] += n;
     }
 }
 
@@ -249,8 +281,8 @@ enum Storage {
 struct Segment {
     first: usize,
     times: TimeRange,
-    total: [usize; 2],
-    visible: [usize; 2],
+    total: Counts,
+    visible: Counts,
     storage: Storage,
 }
 
@@ -259,8 +291,8 @@ impl Segment {
         Self {
             first,
             times,
-            total: [0; 2],
-            visible: [0; 2],
+            total: Counts::default(),
+            visible: Counts::default(),
             storage: Storage::Hot(Arc::default()),
         }
     }
@@ -312,7 +344,7 @@ impl Cursor {
     }
 }
 
-type Matches = Vec<(usize, [usize; 2])>;
+type Matches = Vec<(usize, Counts)>;
 
 struct Window {
     mode: usize,
@@ -339,14 +371,17 @@ pub struct History {
     cache: VecDeque<(usize, Arc<Page>)>,
     search: Option<oneshot::Receiver<Result<Matches>>>,
     window: Option<Window>,
+    tree: tree::Tree,
+    sessions: BTreeMap<ServerLabel, BTreeSet<usize>>,
     pending: HashMap<(ServerLabel, u64), usize>,
     // Packet IDs stay stable across filtering, disk paging and reconnects.
     names: BTreeMap<(usize, u64), String>,
 }
 
 impl History {
-    pub fn reset_names(&mut self, label: ServerLabel) {
+    pub fn reset_session(&mut self, label: ServerLabel) {
         self.pending.retain(|(source, _), _| *source != label);
+        self.sessions.entry(label).or_default().insert(self.next);
     }
 
     pub fn identify(&mut self, label: ServerLabel, activity: &PacketActivity) -> bool {
@@ -389,6 +424,7 @@ impl History {
                 self.names.pop_first();
             }
             self.window = None;
+            self.tree.clear_items();
             return true;
         }
         false
@@ -464,11 +500,30 @@ impl History {
             unreachable!()
         };
         let mut moved = false;
-        segment.total[0] += 1;
+        segment.total.rows[0] += 1;
         // Clearing the filter can restore an entire archived page from this count.
-        segment.total[1] += row.events.iter().filter(|event| !event.object_only).count();
-        for (i, n) in row.counts(&self.query).into_iter().enumerate() {
-            segment.visible[i] += n;
+        for event in row.events.iter().filter(|event| !event.object_only) {
+            segment.total.event(row.label, event);
+        }
+        let before = segment.visible.rows;
+        if self.query.includes(row.timestamp) {
+            segment.visible.rows[0] += usize::from(self.query.matches(row.label, &row.ids));
+            for (offset, (_, event)) in row.visible(&self.query).enumerate() {
+                segment.visible.event(row.label, event);
+                self.tree.append(
+                    self.cursors[1].count + offset,
+                    row.label,
+                    event,
+                    self.sessions
+                        .get(row.label)
+                        .and_then(BTreeSet::last)
+                        .copied()
+                        .unwrap_or_default(),
+                );
+            }
+        }
+        for (i, previous) in before.into_iter().enumerate() {
+            let n = segment.visible.rows[i] - previous;
             moved |= self.cursors[i].extend(n) && mode == i;
         }
         let page = Arc::get_mut(page).expect("Only the TUI owns the current history page");
@@ -529,7 +584,17 @@ impl History {
         self.window = None;
         self.bounds = None;
         let segment = self.pages.remove(index).unwrap();
-        self.expired += segment.total[0];
+        if index == 0 {
+            for starts in self.sessions.values_mut() {
+                while starts
+                    .first()
+                    .is_some_and(|&packet| packet <= segment.first + segment.total.rows[0])
+                {
+                    starts.pop_first();
+                }
+            }
+        }
+        self.expired += segment.total.rows[0];
         match segment.storage {
             Storage::Cold(part) => {
                 self.first_hot -= 1;
@@ -539,14 +604,19 @@ impl History {
             Storage::Hot(page) => self.bytes -= page.bytes,
         }
         let mut moved = false;
-        for (i, count) in segment.visible.into_iter().enumerate() {
+        for (i, count) in segment.visible.rows.into_iter().enumerate() {
             let at = if index == 0 {
                 0
             } else {
-                let later: usize = self.pages.range(index..).map(|s| s.visible[i]).sum();
+                let later: usize = self.pages.range(index..).map(|s| s.visible.rows[i]).sum();
                 self.cursors[i].count - later - count
             };
-            moved |= self.cursors[i].remove(at, count) && mode == i;
+            let selected = self.cursors[i].rank;
+            let removed = self.cursors[i].remove(at, count);
+            if i == 1 && count > 0 {
+                self.tree.invalidate(selected.filter(|_| !removed));
+            }
+            moved |= removed && mode == i;
         }
         moved
     }
@@ -592,15 +662,15 @@ impl History {
         if rank < count / 2 {
             let mut first = 0;
             for (i, page) in self.pages.iter().enumerate() {
-                if rank < first + page.visible[mode] {
+                if rank < first + page.visible.rows[mode] {
                     return Some((i, rank - first));
                 }
-                first += page.visible[mode];
+                first += page.visible.rows[mode];
             }
         } else {
             let mut end = count;
             for (i, page) in self.pages.iter().enumerate().rev() {
-                end -= page.visible[mode];
+                end -= page.visible.rows[mode];
                 if rank >= end {
                     return Some((i, rank - end));
                 }
@@ -666,7 +736,7 @@ impl History {
         // by their upper bound, then take the first visible packet in log order.
         for index in 0..self.pages.len() {
             let segment = &self.pages[index];
-            let count = segment.visible[mode];
+            let count = segment.visible.rows[mode];
             if count > 0 && segment.times.end >= timestamp {
                 let first = segment.first;
                 let page = self
@@ -683,6 +753,9 @@ impl History {
                     cursor.start = (rank + offset).saturating_sub(2);
                     cursor.auto = false;
                     cursor.first_on_load = false;
+                    if mode == 1 {
+                        self.reveal(rank + offset, activity);
+                    }
                     return Ok(());
                 }
             }
@@ -691,7 +764,10 @@ impl History {
         Err("No visible entry at or after this time")
     }
 
-    pub fn navigate(&mut self, mode: usize, code: KeyCode) -> bool {
+    pub fn navigate(&mut self, mode: usize, code: KeyCode, activity: &ActivityLog) -> bool {
+        if mode == 1 {
+            return self.navigate_tree(code, activity);
+        }
         let cursor = &mut self.cursors[mode];
         let Some(rank) = cursor.rank else {
             return false;
@@ -723,6 +799,9 @@ impl History {
         height: usize,
         activity: &ActivityLog,
     ) -> (Vec<ListItem<'static>>, Option<usize>) {
+        if mode == 1 {
+            return self.tree_window(height, activity);
+        }
         let cursor = &mut self.cursors[mode];
         let Some(rank) = cursor.rank else {
             return (Vec::new(), None);
@@ -747,17 +826,14 @@ impl History {
         };
         let mut items = Vec::with_capacity(height);
         while index < self.pages.len() && items.len() < height {
-            if self.pages[index].visible[mode] != 0
+            if self.pages[index].visible.rows[mode] != 0
                 && let Some(page) = self.page(index, activity)
             {
                 items.extend(
                     page.entries(self.pages[index].first, &self.query, mode)
                         .skip(offset)
                         .take(height - items.len())
-                        .map(|(key, row, event)| {
-                            let named = event.and_then(|e| self.named(key.packet, e));
-                            row.item(named.as_ref().or(event))
-                        }),
+                        .map(|(_, row, _)| row.packet_item()),
                 );
                 offset = 0;
             }
@@ -789,7 +865,7 @@ impl History {
         self.search = None;
         for i in 0..self.pages.len() {
             let first = self.pages[i].first;
-            let total = self.pages[i].total;
+            let total = self.pages[i].total.rows;
             let times = self.pages[i].times;
             let outside = query
                 .range
@@ -798,19 +874,16 @@ impl History {
             let includes = |key: Key| (first..first + total[0]).contains(&key.packet);
             let wanted = saved.iter().flatten().copied().any(includes);
             let counts = if outside {
-                [0; 2]
+                Counts::default()
             } else if !wanted && !partial && query.target.is_none() && query.exclusions.is_empty() {
-                total
+                self.pages[i].total.clone()
             } else if !wanted && let Storage::Cold(ref location) = self.pages[i].storage {
                 jobs.push((first, total, location.clone(), partial));
-                [
-                    if !partial && query.target.is_none() {
-                        total[0]
-                    } else {
-                        0
-                    },
-                    0,
-                ]
+                Counts::packets(if !partial && query.target.is_none() {
+                    total[0]
+                } else {
+                    0
+                })
             } else if let Some(page) = self.page(i, activity) {
                 for (mode, key) in saved.iter().enumerate() {
                     if let Some(key) = key
@@ -824,13 +897,14 @@ impl History {
                 }
                 page.counts(&query)
             } else {
-                [0; 2]
+                Counts::default()
             };
-            self.pages[i].visible = counts;
-            for mode in 0..2 {
-                totals[mode] += counts[mode];
+            for (total, n) in totals.iter_mut().zip(counts.rows) {
+                *total += n;
             }
+            self.pages[i].visible = counts;
         }
+        self.tree.invalidate(positions[1].and(self.cursors[1].rank));
         for (i, cursor) in self.cursors.iter_mut().enumerate() {
             cursor.count = totals[i];
             cursor.auto &= exclusions_only;
@@ -883,6 +957,7 @@ impl History {
         };
         self.search = None;
         self.window = None;
+        self.tree.invalidate(self.cursors[1].rank);
         let hits = match result {
             Ok(hits) => hits,
             Err(error) => {
@@ -910,7 +985,7 @@ impl History {
                 {
                     self.cursors[i].rank = Some(totals[i] + offset);
                 }
-                totals[i] += page.visible[i];
+                totals[i] += page.visible.rows[i];
             }
         }
         for (i, cursor) in self.cursors.iter_mut().enumerate() {

@@ -221,6 +221,10 @@ fn observe(events: &mut Vec<Activity>, path: &str, row: &Value) {
                 ("Center", "map_center"),
                 ("Targets", "targets"),
                 ("Triggered by", "triggered_by"),
+                ("Trigger", "trigger_name"),
+                ("Trigger ID", "trigger_id"),
+                ("Matched by", "trigger_match"),
+                ("Activations", "activation_count"),
             ],
             objects,
             object_types: object_types(kind, row["object_type"].as_str().unwrap_or_default())
@@ -229,7 +233,53 @@ fn observe(events: &mut Vec<Activity>, path: &str, row: &Value) {
         }
     };
     let mut add = |kind, text, key: &str, others: &[&str]| {
-        events.push(activity(kind, text, key, others));
+        let mut entry = activity(kind, text, key, others);
+        if matches!(kind, "TELEPORT_OUT" | "JUMP_PAD")
+            && let Some(id) = row["trigger_id"].as_u64()
+            && let Some(name) = row["trigger_name"].as_str()
+        {
+            let trigger = if kind == "TELEPORT_OUT" {
+                "TeleportTrigger"
+            } else {
+                "PushTrigger"
+            };
+            entry.participant(id, Some(trigger));
+            let inferred = if row["trigger_match"] == "map bounds" {
+                " (inferred)"
+            } else {
+                ""
+            };
+            entry.text.push_str(&format!(" · {name}{inferred}"));
+        }
+        let subject = match kind {
+            // Temporary events carry the player's slot separately. Events
+            // attached to the player entity can omit the actor field.
+            "MOVEMENT" | "FIRE_WEAPON" | "PAIN"
+                if others.contains(&"actor_id")
+                    && (row["actor_id"].is_number() || row["object_type"] == "Event") =>
+            {
+                Some(("actor_id", "actor_name"))
+            }
+            "MOVEMENT" | "FIRE_WEAPON" | "PAIN" | "EFFECTS" => Some(("entity_id", "name")),
+            "BULLET_HIT" | "MISSILE_HIT" => Some(("target_id", "target_name")),
+            _ => None,
+        };
+        if let Some((id_field, name_field)) = subject
+            && let Some(id) = row[id_field]
+                .as_u64()
+                .filter(|id| entry.objects.contains(id))
+        {
+            // Snapshot deltas can omit coordinates. Do not invent a zero axis.
+            let position = match (row["x"].as_f64(), row["y"].as_f64(), row["z"].as_f64()) {
+                (Some(x), Some(y), Some(z)) if kind == "MOVEMENT" && id_field == "entity_id" => {
+                    Some(format!("({x:.1}, {y:.1}, {z:.1})"))
+                }
+                _ => None,
+            };
+            let name = row[name_field].as_str().unwrap_or_default();
+            entry.group_by(kind, id, name.into(), position);
+        }
+        events.push(entry);
     };
 
     if kind == "Item" {
@@ -283,12 +333,17 @@ fn observe(events: &mut Vec<Activity>, path: &str, row: &Value) {
     if row["change"] == "REMOVE" {
         return;
     }
-    if let Some(motion) = row["motion_change"].as_str() {
-        let field = ["trajectory", "angular_trajectory"]
+    let activated = row["trigger_match"] == "motion";
+    if let Some(motion) = row["motion_change"]
+        .as_str()
+        .or(activated.then_some("Active"))
+    {
+        let field = ["trajectory", "angular_trajectory", "x", "y", "z"]
             .into_iter()
             .find(|key| row.get(*key).is_some())
             .unwrap_or("entity_id");
-        add("MOVER", format!("{name} · {motion}"), field, &[]);
+        let kind = if activated { "ACTIVATED" } else { "MOVER" };
+        add(kind, format!("{name} · {motion}"), field, &[]);
     }
     if let Some(camera) = row["camera_change"].as_str()
         && let Some(key) = ["movement_flags", "client_id", "movement_type"]

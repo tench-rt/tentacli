@@ -183,6 +183,12 @@ impl App {
             };
             self.objects.close();
             (active != Some((target.0, target.1))).then_some(target)
+        } else if self.log_viewer.in_activity()
+            && !self.json_navigator.holds_focus()
+            && let Some((label, id)) = self.log_viewer.history.group_subject()
+            && let Some(source) = self.objects.source(label)
+        {
+            (active != Some((label, id))).then_some((label, id, source))
         } else if let (Some(label), Some(id), Some(source)) = (
             self.selected_label,
             self.json_navigator.selected_id(),
@@ -263,7 +269,7 @@ impl App {
         for output in &*outputs {
             match output {
                 HandlerOutput::Connected | HandlerOutput::Disconnected { .. } => {
-                    self.log_viewer.history.reset_names(label);
+                    self.log_viewer.history.reset_session(label);
                 }
                 HandlerOutput::Messages(messages) => {
                     output_items

@@ -44,7 +44,12 @@ pub(super) fn monster(row: &Value) -> Option<Activity> {
     };
     // The optional target determines final facing. Only the mover changed position.
     let mut entry = event(kind, path, text, &[id]);
-    entry.object_only = true;
+    let position = row
+        .get("destination_point")
+        .or_else(|| row["catmull_points"].as_array()?.last())
+        .and_then(point)
+        .or_else(|| point(&row["start_point"]));
+    entry.group_by("MOVEMENT", id, label(row, id), position);
     entry.details = &[
         ("Mover", "guid"),
         ("Transport", "transport_guid"),
@@ -58,9 +63,9 @@ pub(super) fn monster(row: &Value) -> Option<Activity> {
     Some(entry)
 }
 
-// A heartbeat updates coordinates without announcing a new action.
 pub fn action(op: u16) -> Option<&'static str> {
     Some(match op {
+        Opcode::MSG_MOVE_HEARTBEAT => "HEARTBEAT",
         Opcode::MSG_MOVE_TELEPORT | Opcode::MSG_MOVE_TELEPORT_ACK => "TELEPORT",
         Opcode::MSG_MOVE_START_FORWARD => "FORWARD",
         Opcode::MSG_MOVE_START_BACKWARD => "BACKWARD",
@@ -131,7 +136,7 @@ pub(super) fn player(action: &'static str, row: &Value) -> Option<Activity> {
         format!("{} · {description}", label(row, id)),
         &[id],
     );
-    entry.object_only = true;
+    entry.group_by("MOVEMENT", id, label(row, id), point(&location["point"]));
     entry.details = &[
         ("Flags", "movement_flags"),
         ("Pitch", "pitch"),

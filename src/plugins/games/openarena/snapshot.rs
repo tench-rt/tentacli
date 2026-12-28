@@ -597,19 +597,27 @@ pub fn snapshot(d: &mut Decoder, session: &mut Session) -> Result<Value> {
             }
         });
     }
-    data["player"] = player_data;
-    data["entities"] = changes.into();
     let marker = d.number("entities_end", 10)?;
-    data["entities_end"] = format!("ENTITYNUM_NONE ({marker})").into();
     if missing_base {
         // A lost base cannot be replaced with a baseline. Request a full update.
         data["missing_base"] = true.into();
     } else if flags & NOT_ACTIVE == 0 && session.game.is_some() {
+        session.triggers.observe(
+            game,
+            &snapshot,
+            last_frame,
+            time,
+            &mut player_data,
+            &mut changes,
+        );
         // Unchanged entities share their stored fields.
         if session.snapshots.len() == PACKET_BACKUP {
             session.snapshots.pop_front();
         }
         session.snapshots.push_back(Arc::new(snapshot));
     }
+    data["player"] = player_data;
+    data["entities"] = changes.into();
+    data["entities_end"] = format!("ENTITYNUM_NONE ({marker})").into();
     Ok(data)
 }

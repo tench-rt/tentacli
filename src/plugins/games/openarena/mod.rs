@@ -19,6 +19,7 @@ mod session;
 mod snapshot;
 #[cfg(test)]
 mod tests;
+mod triggers;
 mod world;
 
 use async_trait::async_trait;

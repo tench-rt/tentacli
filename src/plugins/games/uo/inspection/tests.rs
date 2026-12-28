@@ -144,11 +144,13 @@ fn activity_motion_compares_positions_and_facing_per_visible_mobile() {
     dog[12] = 2;
     let turn = &read(&dog)[0];
     assert_eq!((turn.kind, turn.path.as_str()), ("TURN", "direction"));
-    assert!(turn.object_only && turn.text.contains("NORTH → EAST"));
+    assert_eq!(turn.group.as_ref().unwrap().action, "MOVEMENT");
+    assert!(!turn.object_only && turn.text.contains("NORTH → EAST"));
     dog[8] += 1;
     let step = &read(&dog)[0];
     assert_eq!((step.kind, step.path.as_str()), ("MOVE", "x"));
-    assert!(step.object_only && step.text.contains("Dog · (1599, 1595, 20) EAST"));
+    assert_eq!(step.group.as_ref().unwrap().subject, step.objects[0]);
+    assert!(!step.object_only && step.text.contains("Dog · (1599, 1595, 20) EAST"));
     assert_eq!(step.objects, [18753]);
     assert!(read(&dog).is_empty());
     dog[15] = 0x40; // War mode alone does not move the mobile.
@@ -1254,4 +1256,35 @@ fn activity_relocation_is_public_and_ability_resets_are_quiet() {
     toggle[7] = 0;
     assert_eq!(read(&toggle)[0].kind, "ABILITY_OFF");
     assert!(read(&toggle).is_empty());
+}
+
+#[test]
+fn activity_vitals_and_status_bars_keep_the_mobile_and_each_wire_value() {
+    use crate::client::ProcessorPlugin;
+    let cfg = config();
+    let mut session = Inspector::default();
+    let source = crate::plugins::games::uo::game::Processors
+        .activity_source()
+        .unwrap();
+    incoming(&mut session, &cfg, &MOVING);
+    for (op, kind) in [(0xA1, "HITS"), (0xA2, "MANA"), (0xA3, "STAMINA")] {
+        let packet = incoming(&mut session, &cfg, &[op, 0, 0, 0x49, 0x41, 0, 70, 0, 53]).0;
+        let result = source(&packet);
+        let change = &result.events[0];
+        assert_eq!(change.kind, kind);
+        assert!(change.text.contains("53/70"));
+        assert_eq!(change.group.as_ref().unwrap().subject, 18753);
+        assert_eq!(packet.field_bits(&change.path), Some(48..64));
+    }
+    let frame = protocol::frame(0x17, true, &[0, 0, 0x49, 0x41, 0, 2, 0, 1, 3, 0, 2, 1]).unwrap();
+    let packet = incoming(&mut session, &cfg, &frame).0;
+    let result = source(&packet);
+    assert_eq!(result.events.len(), 2);
+    assert!(result.events[0].text.contains("Poison 3"));
+    assert!(result.events[1].text.contains("Yellow bar true"));
+    for (i, event) in result.events.iter().enumerate() {
+        assert_eq!(event.path, format!("bars/{i}/value"));
+        assert!(packet.field_bits(&event.path).is_some());
+        assert_eq!(event.group.as_ref().unwrap().subject, 18753);
+    }
 }

@@ -10,7 +10,7 @@ use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 use std::sync::{Arc, Mutex};
 
 use super::activity::ActivityLog;
-use super::history::{Page, Query, Row};
+use super::history::{Counts, Page, Query, Row};
 use crate::client::{Activity, Packet, ServerLabel};
 use crate::plugins::ui::tui::components::app::OutputItem;
 use crate::plugins::utils::session::{self, ten};
@@ -27,6 +27,7 @@ struct Participants {
     objects: Vec<u64>,
     types: Vec<String>,
     object_only: bool,
+    group: Option<(String, u64)>,
 }
 
 impl From<&Activity> for Participants {
@@ -35,6 +36,10 @@ impl From<&Activity> for Participants {
             objects: event.objects.clone(),
             types: event.object_types.iter().map(|s| s.to_string()).collect(),
             object_only: event.object_only,
+            group: event
+                .group
+                .as_ref()
+                .map(|g| (g.action.to_owned(), g.subject)),
         }
     }
 }
@@ -54,7 +59,7 @@ impl Lookup {
         }
     }
 
-    fn count(&self, query: &Query, labels: &[ServerLabel], total: [usize; 2]) -> [usize; 2] {
+    fn count(&self, query: &Query, labels: &[ServerLabel], total: [usize; 2]) -> Counts {
         let packets = query.target.map_or(total[0], |(label, id)| {
             labels
                 .iter()
@@ -63,7 +68,7 @@ impl Lookup {
                 .copied()
                 .unwrap_or_default()
         });
-        let mut events = 0;
+        let mut counts = Counts::packets(packets);
         for ((key, main, fallback), num) in &self.events {
             let label = labels[*key as usize];
             let visible = [Some(main), fallback.as_ref()]
@@ -74,11 +79,14 @@ impl Lookup {
                         .exclusions
                         .hides_participants(label, &p.objects, &p.types)
                 });
-            if visible.is_some_and(|p| query.matches_event(label, &p.objects, main.object_only)) {
-                events += num;
+            if let Some(p) = visible
+                && query.matches_event(label, &p.objects, main.object_only)
+            {
+                let group = p.group.as_ref().map(|(action, id)| (action.as_str(), *id));
+                counts.add(label, group, *num);
             }
         }
-        [packets, events]
+        counts
     }
 }
 
@@ -168,7 +176,7 @@ impl Location {
         query: &Query,
         labels: &[ServerLabel],
         total: [usize; 2],
-    ) -> Result<[usize; 2]> {
+    ) -> Result<Counts> {
         let bytes = self.read(self.offset, self.index_size)?;
         let lookup: Lookup = codec().deserialize(&bytes)?;
         Ok(lookup.count(query, labels, total))
