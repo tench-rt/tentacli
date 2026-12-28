@@ -3,15 +3,35 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 use super::decode::Decoder;
-use super::opcodes::ServerOpcode as Opcode;
-use super::world::{self, END, Fields, GameState, MAX_CLIENTS, Snapshot, WORLD};
+use super::message::{Service, ServiceProcessor};
+use super::world::{self, END, Fields, GameState, Snapshot, WORLD};
 use super::{Session, delta, items, labels, player};
 
 // Only these recent netchan sequences are eligible delta bases (PACKET_BACKUP).
 const PACKET_BACKUP: usize = 32;
 const NOT_ACTIVE: u32 = 2;
 
-fn append_fields(d: &mut Decoder, row: &mut Value, state: Option<&Fields>, fields: Fields) {
+pub(super) struct SnapshotProcessor;
+
+impl ServiceProcessor for SnapshotProcessor {
+    fn process(&self, service: Service<'_, '_>) -> Result<()> {
+        ensure!(
+            service.data.get("snapshot").is_none(),
+            "Duplicate OpenArena snapshot"
+        );
+        service.data["snapshot"] = service
+            .decoder
+            .field_from("snapshot", service.start, |d| snapshot(d, service.session))?;
+        Ok(())
+    }
+}
+
+pub(super) fn append_fields(
+    d: &mut Decoder,
+    row: &mut Value,
+    state: Option<&Fields>,
+    fields: Fields,
+) {
     let kind = state
         .unwrap_or(&fields)
         .get("entity_type")
@@ -39,7 +59,7 @@ fn append_fields(d: &mut Decoder, row: &mut Value, state: Option<&Fields>, field
     row.as_object_mut().unwrap().extend(fields);
 }
 
-fn describe(
+pub(super) fn describe(
     d: &mut Decoder,
     game: &GameState,
     id: u16,
@@ -122,95 +142,6 @@ fn describe(
         d.alias(source, "sound_name");
     }
     row
-}
-
-pub fn gamestate(d: &mut Decoder, session: &mut Session) -> Result<Value> {
-    let mut game = GameState::default();
-    let command_seq = d.number("server_command_sequence", 32)?;
-    if command_seq != session.server_command_seq {
-        session.server_command_seq = command_seq;
-        session.server_command = "".into();
-    }
-    let mut configs = Vec::new();
-    let mut baseline_ids = Vec::new();
-    let mut size = 0;
-    loop {
-        let start = d.input.decoded.bit;
-        match d.input.byte()? {
-            Opcode::SVC_CONFIGSTRING => {
-                let key = format!("configstrings/{}", configs.len());
-                let (index, text_start, text) = d.field_from(&key, start, |d| {
-                    let index = d.number("index", 16)? as u16;
-                    let text_start = d.input.decoded.bit;
-                    Ok((index, text_start, d.string("value", 8192)?))
-                })?;
-                size += text.len() + 1;
-                ensure!(
-                    size <= 16000,
-                    "OpenArena gamestate exceeds MAX_GAMESTATE_CHARS"
-                );
-                game.update(index, &text)?;
-                let config = world::config_json(index, &text);
-                d.scope(&key, |d| d.config_fields(&config, &text, text_start));
-                if index == 0 {
-                    d.alias(&format!("{key}/map"), "map");
-                } else if index == 1
-                    && let Some(range) = world::info_range(&text, "sv_serverid")
-                {
-                    d.substring("server_id", text_start, range);
-                }
-                configs.push(config);
-            }
-            Opcode::SVC_BASELINE => {
-                let key = format!("baselines/{}", baseline_ids.len());
-                baseline_ids.push(d.field_from(&key, start, |d| {
-                    let id = d.number("entity_id", 10)? as u16;
-                    ensure!(
-                        id < WORLD && !game.baselines.contains_key(&id),
-                        "Invalid entity baseline {id}"
-                    );
-                    let state = delta::entity(d)?
-                        .ok_or_else(|| anyhow::anyhow!("Removed baseline {id}"))?;
-                    game.baselines.insert(id, Arc::new(state));
-                    Ok(id)
-                })?);
-            }
-            Opcode::SVC_EOF => {
-                d.field_from("gamestate_end", start, |_| Ok(()))?;
-                break;
-            }
-            unknown => anyhow::bail!("Unexpected gamestate opcode {unknown}"),
-        }
-    }
-    let client = d.number("client_id", 32)?;
-    ensure!(client < MAX_CLIENTS.into(), "Invalid client slot {client}");
-    game.client_id = client as u16;
-    let feed = d.number("checksum_feed", 32)?;
-    // A portal may reference a later camera. Label both in wire order.
-    game.link_cameras();
-    let mut baselines = Vec::with_capacity(baseline_ids.len());
-    for (i, id) in baseline_ids.into_iter().enumerate() {
-        let fields = game.baselines[&id].as_ref();
-        baselines.push(d.scope(&format!("baselines/{i}"), |d| {
-            let mut row = describe(d, &game, id, fields, fields);
-            append_fields(d, &mut row, Some(fields), fields.clone());
-            row
-        }));
-    }
-    let result = json!({
-        "server_command_sequence": command_seq,
-        "map": game.map(),
-        "server_id": game.server_id,
-        "client_id": client,
-        "checksum_feed": feed,
-        "configstrings": configs,
-        "baselines": baselines,
-        "gamestate_end": "SVC_EOF",
-    });
-    session.game = Some(Arc::new(game));
-    session.reset_map();
-    session.long_config = None;
-    Ok(result)
 }
 
 fn entity(
@@ -466,7 +397,7 @@ fn unresolved(d: &mut Decoder, id: u16) -> Result<Value> {
     Ok(row)
 }
 
-pub fn snapshot(d: &mut Decoder, session: &mut Session) -> Result<Value> {
+fn snapshot(d: &mut Decoder, session: &mut Session) -> Result<Value> {
     let sequence = session.incoming;
     let time = d.number("server_time_ms", 32)?;
     session.server_time = time;

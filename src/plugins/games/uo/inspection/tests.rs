@@ -3,8 +3,8 @@ use std::fs;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
-use crate::client::{CtxMap, HandlerOutput, Packet, PacketHandler, PacketType, Request};
-use crate::plugins::games::uo::{config::Config, game::world, network, protocol};
+use crate::client::{CtxMap, HandlerOutput, Packet, PacketType, ProcessorPlugin, Request};
+use crate::plugins::games::uo::{config::Config, game::Processors, login, network, protocol};
 
 use super::Inspector;
 
@@ -48,8 +48,7 @@ fn mobile_name(name: &str) -> Vec<u8> {
 
 #[test]
 fn activity_world_entry_and_mobile_visibility_follow_changes_only() {
-    use crate::client::{ActivityTransition, ProcessorPlugin};
-    use crate::plugins::games::uo::game::Processors;
+    use crate::client::ActivityTransition;
 
     let cfg = config();
     let mut session = Inspector::default();
@@ -125,7 +124,6 @@ fn activity_world_entry_and_mobile_visibility_follow_changes_only() {
 
 #[test]
 fn activity_motion_compares_positions_and_facing_per_visible_mobile() {
-    use crate::client::ProcessorPlugin;
     let cfg = config();
     let mut session = Inspector::default();
     let source = crate::plugins::games::uo::game::Processors
@@ -174,7 +172,6 @@ fn activity_motion_compares_positions_and_facing_per_visible_mobile() {
 
 #[test]
 fn activity_marks_known_food_and_potion_requests_without_assuming_consumption() {
-    use crate::client::ProcessorPlugin;
     let cfg = config();
     let source = crate::plugins::games::uo::game::Processors
         .activity_source()
@@ -200,8 +197,6 @@ fn activity_marks_known_food_and_potion_requests_without_assuming_consumption() 
 
 #[test]
 fn activity_remembers_the_mobile_at_click_time_without_marking_it_as_an_npc() {
-    use crate::client::{Processor, ProcessorPlugin};
-    use crate::plugins::games::uo::game::Processors;
     let cfg = Arc::new(config());
     let mut inspector = Inspector::default();
     incoming(&mut inspector, &cfg, &MOVING);
@@ -211,9 +206,9 @@ fn activity_remembers_the_mobile_at_click_time_without_marking_it_as_an_npc() {
     let mut ctx = CtxMap::default();
     ctx.insert(cfg.clone());
     ctx.insert(inspector);
-    world::WorldProcessor
-        .inspect_outgoing(&mut click, &ctx)
-        .unwrap();
+    for processor in Processors.get_processors() {
+        processor.inspect_outgoing(&mut click, &ctx).unwrap();
+    }
     incoming(ctx.get_mut::<Inspector>().unwrap(), &cfg, &REMOVE);
     let source = Processors.activity_source().unwrap();
     let event = &source(&click).events[0];
@@ -228,9 +223,6 @@ fn activity_remembers_the_mobile_at_click_time_without_marking_it_as_an_npc() {
 
 #[test]
 fn activity_resolves_order_items_but_leaves_dialog_serials_alone() {
-    use crate::client::{Processor, ProcessorPlugin};
-    use crate::plugins::games::uo::game::Processors;
-
     let cfg = Arc::new(config());
     let mut inspector = Inspector::default();
     incoming(&mut inspector, &cfg, &mobile_name("Alder"));
@@ -241,9 +233,9 @@ fn activity_resolves_order_items_but_leaves_dialog_serials_alone() {
     ctx.insert(inspector);
     let inspect = |frame: &[u8]| {
         let mut packet = network::read_packet(frame, PacketType::Outgoing, &cfg).unwrap();
-        world::WorldProcessor
-            .inspect_outgoing(&mut packet, &ctx)
-            .unwrap();
+        for processor in Processors.get_processors() {
+            processor.inspect_outgoing(&mut packet, &ctx).unwrap();
+        }
         packet
     };
     let source = Processors.activity_source().unwrap();
@@ -278,10 +270,21 @@ fn world_context(cfg: &Arc<Config>) -> Arc<RwLock<CtxMap>> {
 async fn handle(context: &Arc<RwLock<CtxMap>>, data: &[u8]) -> (Value, Vec<HandlerOutput>) {
     let cfg = Config::shared(&*context.read().await).unwrap().clone();
     let mut packet = network::read_packet(data, PacketType::Incoming, &cfg).unwrap();
-    let output = world::Handler
-        .handle(&mut packet, context.clone())
-        .await
-        .unwrap();
+    let processors = if context.read().await.get::<Inspector>().is_some() {
+        Processors.get_processors()
+    } else {
+        login::Processors.get_processors()
+    };
+    let mut output = Vec::new();
+    for mut processor in processors {
+        if let Some(events) = processor
+            .process(&mut packet, context.clone())
+            .await
+            .unwrap()
+        {
+            output.extend(events);
+        }
+    }
     (serde_json::from_str(&packet.content.json).unwrap(), output)
 }
 
@@ -1220,7 +1223,6 @@ fn outgoing_labels_round_trip_without_changing_request_bytes() {
 
 #[test]
 fn activity_relocation_is_public_and_ability_resets_are_quiet() {
-    use crate::client::ProcessorPlugin;
     let cfg = config();
     let mut session = Inspector::default();
     let source = crate::plugins::games::uo::game::Processors
@@ -1260,7 +1262,6 @@ fn activity_relocation_is_public_and_ability_resets_are_quiet() {
 
 #[test]
 fn activity_vitals_and_status_bars_keep_the_mobile_and_each_wire_value() {
-    use crate::client::ProcessorPlugin;
     let cfg = config();
     let mut session = Inspector::default();
     let source = crate::plugins::games::uo::game::Processors

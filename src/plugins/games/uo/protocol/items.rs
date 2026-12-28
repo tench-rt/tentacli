@@ -32,7 +32,7 @@ pub(super) fn trade(f: &mut Fields) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn vendor(f: &mut Fields, opcode: u8) -> Result<()> {
+pub(in super::super) fn vendor(f: &mut Fields, opcode: u8) -> Result<()> {
     f.u32("vendor")?;
     match opcode {
         Opcode::BUY_LIST => {
@@ -76,7 +76,7 @@ pub(super) fn vendor(f: &mut Fields, opcode: u8) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn world_item(f: &mut Fields) -> Result<()> {
+pub(in super::super) fn world_item(f: &mut Fields) -> Result<()> {
     // The high bits in the old object format indicate optional fields.
     let serial = f.u32("serial_flags")?;
     f.derived("serial", serial & 0x7FFF_FFFF);
@@ -112,7 +112,7 @@ pub(super) fn world_item(f: &mut Fields) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn packet_list(f: &mut Fields, version: [u8; 4]) -> Result<()> {
+pub(in super::super) fn packet_list(f: &mut Fields, version: [u8; 4]) -> Result<()> {
     let count = f.u16("count")?;
     f.list("items", count.into(), |f| {
         ensure!(
@@ -142,7 +142,7 @@ pub(super) fn packet_list(f: &mut Fields, version: [u8; 4]) -> Result<()> {
     })
 }
 
-pub(super) fn properties(f: &mut Fields) -> Result<()> {
+pub(in super::super) fn properties(f: &mut Fields) -> Result<()> {
     layout!(f, property_list_marker: u16, serial: u32, reserved: u16, properties_hash: u32);
     // ServUO ends 0xD6 with a zero 32-bit cliloc ID and no argument length.
     f.until_zero("properties", 4, |f| {
@@ -152,7 +152,7 @@ pub(super) fn properties(f: &mut Fields) -> Result<()> {
     })
 }
 
-pub(super) fn mobile(f: &mut Fields, opcode: u8, version: [u8; 4]) -> Result<()> {
+pub(in super::super) fn mobile(f: &mut Fields, opcode: u8, version: [u8; 4]) -> Result<()> {
     if opcode == Opcode::MOBILE_MOVING_NEW {
         layout!(
             f,
@@ -202,7 +202,7 @@ pub(super) fn mobile(f: &mut Fields, opcode: u8, version: [u8; 4]) -> Result<()>
     })
 }
 
-pub(super) fn boat(f: &mut Fields) -> Result<()> {
+pub(in super::super) fn boat(f: &mut Fields) -> Result<()> {
     layout!(f, serial: u32, speed: u8, direction: u8, facing: u8, x: u16, y: u16, z: i16);
     let count = f.u16("count")?;
     f.list("entities", count.into(), |f| {

@@ -1,5 +1,10 @@
 //! Game protocols and their packet processors.
 
+#[cfg(any(feature = "barony", feature = "oa", feature = "uo"))]
+mod opcodes;
+
+#[cfg(feature = "barony")]
+pub mod barony;
 #[cfg(feature = "oa")]
 pub mod openarena;
 #[cfg(feature = "uo")]

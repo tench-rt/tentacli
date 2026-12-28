@@ -219,20 +219,43 @@ fn gamestate(seq: u32, map: &str) -> Packet {
 }
 
 fn gamestate_with(seq: u32, map: &str, baseline: impl FnOnce(&mut Writer)) -> Packet {
-    message(seq, |w| {
-        w.bits(2, 8);
-        w.bits(0, 32);
-        w.bits(3, 8);
-        w.bits(0, 16);
-        let info = format!(r"\sv_hostname\{map}\mapname\{map}\g_gametype\0");
-        for byte in info.bytes().chain([0]) {
-            w.bits(byte.into(), 8);
-        }
-        baseline(w);
-        w.bits(8, 8);
-        w.bits(0, 32);
-        w.bits(0, 32);
-    })
+    message(seq, |w| write_gamestate(w, map, baseline))
+}
+
+fn write_gamestate(w: &mut Writer, map: &str, baseline: impl FnOnce(&mut Writer)) {
+    w.bits(Opcode::SVC_GAMESTATE.into(), 8);
+    w.bits(0, 32); // Last reliable command.
+    w.bits(Opcode::SVC_CONFIGSTRING.into(), 8);
+    w.bits(0, 16); // CS_SERVERINFO
+    let info = format!(r"\sv_hostname\{map}\mapname\{map}\g_gametype\0");
+    for byte in info.bytes().chain([0]) {
+        w.bits(byte.into(), 8);
+    }
+    baseline(w);
+    w.bits(Opcode::SVC_EOF.into(), 8); // End of gamestate records, not the datagram.
+    w.bits(0, 32); // Observer slot.
+    w.bits(0, 32); // Checksum feed.
+}
+
+#[cfg(feature = "recording")]
+#[tokio::test]
+async fn capture_sees_the_initial_gamestate_even_when_the_header_is_a_snapshot() -> Result<()> {
+    use super::super::OpenArenaPlugin;
+
+    let mut packet = message(1, |w| {
+        write_gamestate(w, "arena", |_| {});
+        write_snapshot(w, 1, 0, 0, |_| {});
+    });
+    let profile = OpenArenaPlugin::default().session_profile().unwrap();
+    // Capture checks the start predicate immediately after the first processor,
+    // before outgoing packets or later processors can change the session.
+    let mut processors = Processors.get_processors();
+    processors[0].process(&mut packet, in_game()).await?;
+    assert_eq!(packet.metadata.packet_name, "SVC_SNAPSHOT");
+    assert!((profile.starts)(&packet, profile.start_at));
+    assert_decoded_order(&packet, 64, &["gamestate", "snapshot", "message_end"]);
+    assert_eq!(field_bytes(&packet, "gamestate/map"), b"arena");
+    Ok(())
 }
 
 #[tokio::test]

@@ -1,17 +1,21 @@
 //! OpenArena spectator over UDP.
 
 mod activity;
+mod command;
 pub mod config;
 mod connection;
 mod decode;
 mod delta;
+mod download;
 mod follow;
+mod gamestate;
 mod huffman;
 mod items;
 mod labels;
 mod map;
 mod message;
 mod network;
+mod notice;
 pub mod opcodes;
 mod player;
 mod pure;
@@ -20,6 +24,7 @@ mod snapshot;
 #[cfg(test)]
 mod tests;
 mod triggers;
+mod voice;
 mod world;
 
 use async_trait::async_trait;
@@ -168,22 +173,13 @@ impl ProcessorPlugin for Processors {
     }
 
     fn get_processors(&self) -> Vec<Box<dyn Processor>> {
-        vec![Box::new(ServerProcessor)]
-    }
-}
-
-struct ServerProcessor;
-
-impl Processor for ServerProcessor {
-    fn get_handlers(
-        &mut self,
-        opcode: &PacketOpcode,
-        _: &CtxMap,
-    ) -> anyhow::Result<Vec<Box<dyn PacketHandler>>> {
-        Ok(match opcode {
-            PacketOpcode::Text(_) => vec![Box::new(connection::Handler)],
-            PacketOpcode::None => vec![Box::new(message::Handler)],
-            _ => vec![],
-        })
+        vec![
+            // Capture commits after the first processor. Decode the channel
+            // here so recording can see SVC_GAMESTATE in a compound message.
+            // Text packets already have a name and are excluded from capture.
+            Box::new(message::ChannelProcessor),
+            Box::new(connection::HandshakeProcessor),
+            Box::new(notice::NoticeProcessor),
+        ]
     }
 }

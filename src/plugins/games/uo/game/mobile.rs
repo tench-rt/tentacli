@@ -2,11 +2,75 @@ use binrw::BinRead;
 use serde::Serialize;
 
 use crate::client::prelude::*;
+use crate::plugins::games::uo::config::Config;
 use crate::plugins::games::uo::fields::FixedString;
+use crate::plugins::games::uo::opcodes::Opcode;
+use crate::plugins::games::uo::protocol::{self, Text, items, layout};
+
+use super::processors::Decode;
+
+pub(super) fn handler(opcode: u8) -> Option<Decode> {
+    Some(Decode(match opcode {
+        Opcode::MOBILE_UPDATE => |packet, _| MobileUpdate::unpack(packet).map(drop),
+        Opcode::MOBILE_MOVING => |packet, _| Mobile::unpack(packet).map(drop),
+        Opcode::MOBILE_STATUS => |packet, _| Status::unpack(packet).map(drop),
+        Opcode::UPDATE_HITS | Opcode::UPDATE_MANA | Opcode::UPDATE_STAMINA => {
+            |packet, _| Attribute::unpack(packet).map(drop)
+        }
+        Opcode::MOBILE_ATTRIBUTES => |packet, _| Attributes::unpack(packet).map(drop),
+        Opcode::MOBILE_ANIMATION => |packet, _| MobileAnimation::unpack(packet).map(drop),
+        Opcode::HEALTH_BAR => |packet, _| HealthBar::unpack(packet).map(drop),
+        Opcode::MOBILE_INCOMING => |packet, config| {
+            // From 7.0.33.1 every equipped item includes a hue. Older clients
+            // use the high bit of the graphic ID to signal the optional word.
+            if config.game.version >= [7, 0, 33, 1] {
+                MobileIncoming::unpack(packet).map(drop)
+            } else {
+                equipment(packet, config)
+            }
+        },
+        Opcode::HEALTH_BAR_UPDATE => health_bar_update,
+        Opcode::MOBILE_NAME => layout!(serial: u32, name: remainder_text(Text::Utf8)),
+        Opcode::SEMIVISIBLE => layout!(serial: u32, intensity: u8),
+        Opcode::MOBILE_MOVING_NEW | Opcode::MOBILE_INCOMING_NEW => equipment,
+        Opcode::MOBILE_STATUS_CHANGE => mobile_status_change,
+        _ => return None,
+    }))
+}
+
+fn health_bar_update(packet: &mut Packet, _: &Config) -> anyhow::Result<()> {
+    protocol::read(packet, |f, _| {
+        if f.has("serial") {
+            f.u32("serial")?;
+            let count = f.u16("count")?;
+            f.list("bars", count.into(), |f| {
+                layout!(f, kind: u16, value: u8);
+                Ok(())
+            })?;
+        }
+        Ok(())
+    })
+}
+
+fn equipment(packet: &mut Packet, config: &Config) -> anyhow::Result<()> {
+    protocol::read(packet, |f, opcode| {
+        items::mobile(f, opcode, config.game.version)
+    })
+}
+
+fn mobile_status_change(packet: &mut Packet, _: &Config) -> anyhow::Result<()> {
+    protocol::read(packet, |f, _| {
+        f.u32("serial")?;
+        if f.u8("status")? == 1 {
+            f.u32("attacker")?;
+        }
+        Ok(())
+    })
+}
 
 #[derive(Packet, BinRead, Serialize, FieldsMetadata)]
 #[br(big)]
-pub(super) struct MobileUpdate {
+struct MobileUpdate {
     serial: u32,
     body: u16,
     body_offset: i8,
@@ -21,7 +85,7 @@ pub(super) struct MobileUpdate {
 
 #[derive(Packet, BinRead, Serialize, FieldsMetadata)]
 #[br(big)]
-pub(super) struct Mobile {
+struct Mobile {
     serial: u32,
     body: u16,
     x: u16,
@@ -35,7 +99,7 @@ pub(super) struct Mobile {
 
 #[derive(Packet, BinRead, Serialize, FieldsMetadata)]
 #[br(big)]
-pub(super) struct MobileIncoming {
+struct MobileIncoming {
     mobile: Mobile,
     #[br(parse_with = binrw::helpers::until_exclusive(|item: &Equipment| item.serial == 0))]
     equipment: Vec<Equipment>,
@@ -58,7 +122,7 @@ struct Equipment {
 
 #[derive(Packet, BinRead, Serialize, FieldsMetadata)]
 #[br(big)]
-pub(super) struct Status {
+struct Status {
     serial: u32,
     name: FixedString<30>,
     hits: u16,
@@ -163,7 +227,7 @@ struct EnhancedModifiers {
 
 #[derive(Packet, BinRead, Serialize, FieldsMetadata)]
 #[br(big)]
-pub(super) struct Attribute {
+struct Attribute {
     serial: u32,
     maximum: u16,
     current: u16,
@@ -171,7 +235,7 @@ pub(super) struct Attribute {
 
 #[derive(Packet, BinRead, Serialize, FieldsMetadata)]
 #[br(big)]
-pub(super) struct Attributes {
+struct Attributes {
     serial: u32,
     max_hits: u16,
     hits: u16,
@@ -183,14 +247,7 @@ pub(super) struct Attributes {
 
 #[derive(Packet, BinRead, Serialize, FieldsMetadata)]
 #[br(big)]
-pub(super) struct Damage {
-    serial: u32,
-    amount: u16,
-}
-
-#[derive(Packet, BinRead, Serialize, FieldsMetadata)]
-#[br(big)]
-pub(super) struct MobileAnimation {
+struct MobileAnimation {
     serial: u32,
     kind: u16,
     action: u16,
@@ -199,7 +256,7 @@ pub(super) struct MobileAnimation {
 
 #[derive(Packet, BinRead, Serialize, FieldsMetadata)]
 #[br(big)]
-pub(super) struct HealthBar {
+struct HealthBar {
     serial: u32,
     count: u16,
     #[br(count = count)]
@@ -208,7 +265,7 @@ pub(super) struct HealthBar {
 
 #[derive(BinRead, Serialize, FieldsMetadata)]
 #[br(big)]
-pub(super) struct Bar {
+struct Bar {
     kind: u16,
     value: u8,
 }

@@ -17,7 +17,7 @@ pub mod packet;
 pub mod plugin;
 pub mod prelude;
 pub mod reconnect;
-mod transport;
+pub(crate) mod transport;
 pub mod types;
 
 pub use prelude::*;
@@ -59,6 +59,15 @@ cfg_if! {
         register_plugin!(realm::Processors, dyn ProcessorPlugin);
         #[cfg(not(feature = "replay"))]
         register_plugin!(Logger, dyn CorePlugin);
+    }
+}
+
+cfg_if! {
+    if #[cfg(feature = "barony")] {
+        use crate::plugins::games::barony;
+
+        register_plugin!(barony::BaronyPlugin, dyn NetworkPlugin);
+        register_plugin!(barony::Processors, dyn ProcessorPlugin);
     }
 }
 
@@ -315,6 +324,7 @@ impl Client {
         println!("[OK] Build features");
         println!("  - tui        : {}", cfg!(feature = "tui"));
         println!("  - dbg-ui     : {}", cfg!(feature = "dbg-ui"));
+        println!("  - barony     : {}", cfg!(feature = "barony"));
         println!("  - oa         : {}", cfg!(feature = "oa"));
         println!("  - uo         : {}", cfg!(feature = "uo"));
         println!("  - wow-wotlk  : {}", cfg!(feature = "wow-wotlk"));

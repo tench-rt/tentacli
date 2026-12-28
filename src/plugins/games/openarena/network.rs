@@ -4,6 +4,7 @@ use crate::client::prelude::*;
 
 use super::Session;
 use super::huffman::compress_connect;
+use super::opcodes::ConnectionlessOpcode;
 
 // A connectionless packet starts with -1. In a sequenced packet the high
 // bit announces a fragment, followed by two little-endian 16-bit lengths.
@@ -88,15 +89,7 @@ impl BytesRead for PacketReader {
                 .position(|b| b.is_ascii_whitespace() || *b == 0)
                 .unwrap_or(data.len());
             let command = String::from_utf8_lossy(&data[..end]).to_ascii_lowercase();
-            let name = match command.as_str() {
-                "challengeresponse" => "CHALLENGE_RESPONSE",
-                "connectresponse" => "CONNECT_RESPONSE",
-                "print" => "PRINT",
-                "disconnect" => "DISCONNECT",
-                "inforesponse" => "INFO_RESPONSE",
-                "statusresponse" => "STATUS_RESPONSE",
-                _ => "CONNECTIONLESS",
-            };
+            let name = ConnectionlessOpcode::get_opcode_name(&command).unwrap_or("CONNECTIONLESS");
             packet.set_opcode(PacketOpcode::Text(command));
             packet.set_packet_name(name.into());
             packet.set_body(data.get(end + 1..).unwrap_or_default().to_vec());
@@ -146,7 +139,7 @@ impl Serializer for PacketSerializer {
         wire.extend_from_slice(command.as_bytes());
         wire.push(b' ');
         // Only the quoted userinfo after the 12-byte prefix is compressed.
-        if command == "connect" {
+        if command == ConnectionlessOpcode::CONNECT {
             wire.extend(connect_payload(packet, Session::get(ctx)?)?);
         } else {
             wire.extend_from_slice(&packet.content.body);

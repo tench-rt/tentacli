@@ -1,8 +1,9 @@
 use super::config::Config;
 use super::huffman::Writer;
 use super::network::{self, PacketReader, PacketSerializer};
+use super::opcodes::{ConnectionlessOpcode, ServerOpcode as Opcode};
 use super::world::GameState;
-use super::{Phase, Session, connection, message, world};
+use super::{Phase, Processors, Session, world};
 use crate::client::prelude::*;
 use anyhow::Result;
 use serde_json::Value;
@@ -28,6 +29,50 @@ fn context(session: Session) -> CtxMap {
     let mut ctx = CtxMap::new();
     ctx.insert(session);
     ctx
+}
+
+// Run the same processor chain as live traffic. A datagram may change its
+// displayed opcode while it is being decoded, but must be handled only once.
+async fn dispatch(packet: &mut Packet, ctx: Arc<RwLock<CtxMap>>) -> Result<Vec<HandlerOutput>> {
+    let mut outputs = Vec::new();
+    for mut processor in Processors.get_processors() {
+        if let Some(events) = processor.process(packet, ctx.clone()).await? {
+            outputs.extend(events);
+        }
+    }
+    Ok(outputs)
+}
+
+#[test]
+fn handshake_notices_and_sequenced_data_have_disjoint_routes() -> Result<()> {
+    let mut processors = Processors.get_processors();
+    let ctx = CtxMap::default();
+    let count = |processors: &mut Vec<Box<dyn Processor>>, opcode: PacketOpcode| -> Result<usize> {
+        let mut handlers = 0;
+        for processor in processors {
+            handlers += processor.get_handlers(&opcode, &ctx)?.len();
+        }
+        Ok(handlers)
+    };
+    for &command in ConnectionlessOpcode::ALL {
+        let client_only = matches!(
+            command,
+            ConnectionlessOpcode::GET_CHALLENGE | ConnectionlessOpcode::CONNECT
+        );
+        assert_eq!(
+            count(&mut processors, command.into())?,
+            usize::from(!client_only),
+            "{command}"
+        );
+    }
+    assert_eq!(count(&mut processors, "custom_notice".into())?, 1);
+    assert_eq!(count(&mut processors, PacketOpcode::None)?, 1);
+    // Service opcodes belong to the bit stream. They never start a second
+    // top-level packet when the channel processor updates the header.
+    for &opcode in Opcode::ALL {
+        assert_eq!(count(&mut processors, opcode.into())?, 0, "{opcode}");
+    }
+    Ok(())
 }
 
 fn fragment(seq: u32, start: u16, bytes: &[u8]) -> Vec<u8> {
@@ -94,6 +139,36 @@ fn modern_channel_validates_check_and_ignores_stale_datagrams() -> Result<()> {
 }
 
 #[tokio::test]
+async fn connectionless_rejection_is_only_actionable_during_handshake() -> Result<()> {
+    for phase in [Phase::Challenge, Phase::Connected] {
+        let mut s = session(false);
+        s.phase = phase;
+        let ctx = Arc::new(RwLock::new(context(s)));
+        // A text datagram has no channel sequence. A delayed or unrelated
+        // notice must not drop an already established spectator connection.
+        let mut bytes = b"\xff\xff\xff\xffPrInT\nServer full\0".to_vec();
+        let mut packet = PacketReader::default().read(&mut bytes, &*ctx.read().await)?;
+        let outputs = dispatch(&mut packet, ctx).await?;
+        assert_eq!(packet.metadata.packet_name, "PRINT");
+        assert_eq!(packet.content.body, b"Server full\0");
+        assert_eq!(field_bytes(&packet, "text"), b"Server full\0");
+        let text: Value = serde_json::from_str(&packet.content.json)?;
+        assert_eq!(text["text"], "Server full");
+        let rejected = outputs.iter().any(|output| {
+            matches!(output, HandlerOutput::Requests(requests)
+                if requests.iter().any(|r| matches!(r, Request::Drop(_))))
+        });
+        assert_eq!(rejected, phase == Phase::Challenge);
+        assert!(
+            outputs
+                .iter()
+                .all(|output| !matches!(output, HandlerOutput::Packets(_)))
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn handshake_validates_the_echo_before_sending_connect() -> Result<()> {
     for legacy in [true, false] {
         let mut s = session(legacy);
@@ -108,7 +183,7 @@ async fn handshake_validates_the_echo_before_sending_connect() -> Result<()> {
             let mut packet = Packet::default();
             packet.set_opcode("challengeresponse".into());
             packet.set_body(body.as_bytes().to_vec());
-            let mut outputs = connection::Handler.handle(&mut packet, ctx.clone()).await?;
+            let mut outputs = dispatch(&mut packet, ctx.clone()).await?;
             for (field, part) in ["challenge", "client_challenge", "protocol"]
                 .into_iter()
                 .zip(body.split_whitespace())
@@ -134,7 +209,7 @@ async fn userinfo_is_private_except_on_the_wire() -> Result<()> {
     let mut packet = Packet::default();
     packet.set_opcode("challengeresponse".into());
     packet.set_body(b"77 123 71".to_vec());
-    let mut outputs = connection::Handler.handle(&mut packet, ctx.clone()).await?;
+    let mut outputs = dispatch(&mut packet, ctx.clone()).await?;
     let Some(HandlerOutput::Packets(batch)) = outputs.pop() else {
         panic!("no CONNECT")
     };
@@ -170,7 +245,7 @@ fn message(seq: u32, write: impl FnOnce(&mut Writer)) -> Packet {
     let mut w = Writer::default();
     w.bits(0, 32);
     write(&mut w);
-    w.bits(8, 8);
+    w.bits(Opcode::SVC_EOF.into(), 8);
     body.extend(w.finish().0);
     let mut packet = Packet::default();
     packet.set_body(body);
@@ -178,21 +253,29 @@ fn message(seq: u32, write: impl FnOnce(&mut Writer)) -> Packet {
 }
 
 fn snapshot(seq: u32, distance: u32, flags: u32, write: impl FnOnce(&mut Writer)) -> Packet {
-    message(seq, |w| {
-        w.bits(7, 8);
-        w.bits(seq * 50, 32);
-        w.bits(distance, 8);
-        w.bits(flags, 8);
-        w.bits(0, 8); // area mask length
-        w.bits(0, 8); // player scalar fields
-        w.bits(0, 1); // player arrays
-        write(w);
-        w.bits(1023, 10);
-    })
+    message(seq, |w| write_snapshot(w, seq, distance, flags, write))
+}
+
+fn write_snapshot(
+    w: &mut Writer,
+    seq: u32,
+    distance: u32,
+    flags: u32,
+    write: impl FnOnce(&mut Writer),
+) {
+    w.bits(Opcode::SVC_SNAPSHOT.into(), 8);
+    w.bits(seq * 50, 32);
+    w.bits(distance, 8);
+    w.bits(flags, 8);
+    w.bits(0, 8); // area mask length
+    w.bits(0, 8); // player scalar fields
+    w.bits(0, 1); // player arrays
+    write(w);
+    w.bits(world::END.into(), 10); // ENTITYNUM_NONE ends the entity list.
 }
 
 fn server_command(w: &mut Writer, number: u32, text: &str) {
-    w.bits(5, 8);
+    w.bits(Opcode::SVC_SERVER_COMMAND.into(), 8);
     w.bits(number, 32);
     for byte in text.bytes().chain([0]) {
         w.bits(byte.into(), 8);
@@ -216,7 +299,7 @@ fn in_game() -> Arc<RwLock<CtxMap>> {
 
 // Exercise the normal handler and commit only its SetContext output.
 async fn decode(ctx: &Arc<RwLock<CtxMap>>, mut packet: Packet) -> Result<(Packet, Packet, bool)> {
-    let mut outputs = message::Handler.handle(&mut packet, ctx.clone()).await?;
+    let mut outputs = dispatch(&mut packet, ctx.clone()).await?;
     let Some(HandlerOutput::Packets(mut replies)) = outputs.pop() else {
         anyhow::bail!("missing reply")
     };
@@ -316,12 +399,46 @@ fn assert_decoded_order(packet: &Packet, mut next: usize, paths: &[&str]) {
 }
 
 #[tokio::test]
+async fn map_restart_and_snapshot_follow_wire_order_even_with_a_trailing_chat() -> Result<()> {
+    for restart_first in [true, false] {
+        let ctx = in_game();
+        let packet = message(1, |w| {
+            if restart_first {
+                server_command(w, 1, "map_restart");
+            }
+            write_snapshot(w, 1, 0, 0, baseline_item);
+            if !restart_first {
+                server_command(w, 1, "map_restart");
+            }
+            server_command(w, 2, r#"chat "ready""#);
+        });
+        let (packet, _, ready) = decode(&ctx, packet).await?;
+        let data: Value = serde_json::from_str(&packet.content.json)?;
+        assert_eq!(packet.metadata.packet_name, "SVC_SNAPSHOT");
+        assert_eq!(data["commands"][1]["message"], "ready");
+        let order = if restart_first {
+            ["commands/0", "snapshot", "commands/1", "message_end"]
+        } else {
+            ["snapshot", "commands/0", "commands/1", "message_end"]
+        };
+        // The channel sequence and reliable acknowledgement are each 32 bits.
+        assert_decoded_order(&packet, 64, &order);
+        let guard = ctx.read().await;
+        let session = Session::get(&guard)?;
+        // A restart after a valid snapshot must invalidate that same snapshot.
+        assert_eq!(!session.snapshots.is_empty(), restart_first);
+        assert_eq!(ready, restart_first);
+        assert_eq!(session.server_command_seq, 2);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn service_commands_have_distinct_offsets_in_a_shared_datagram() -> Result<()> {
     let packet = message(1, |w| {
-        w.bits(1, 8); // SVC_NOP
-        for codec in [10, 9] {
-            // SVC_VOIP_OPUS, SVC_VOIP_SPEEX
-            w.bits(codec, 8);
+        w.bits(Opcode::SVC_NOP.into(), 8);
+        for codec in [Opcode::SVC_VOIP_OPUS, Opcode::SVC_VOIP_SPEEX] {
+            w.bits(codec.into(), 8);
             w.bits(0, 16); // sender
             w.bits(1, 8); // generation
             w.bits(42, 32);
@@ -331,14 +448,14 @@ async fn service_commands_have_distinct_offsets_in_a_shared_datagram() -> Result
             w.bits(0xab, 8);
             w.bits(0xcd, 8);
         }
-        w.bits(1, 8); // another SVC_NOP
+        w.bits(Opcode::SVC_NOP.into(), 8);
         for block in [1, 2] {
-            w.bits(6, 8); // SVC_DOWNLOAD
+            w.bits(Opcode::SVC_DOWNLOAD.into(), 8);
             w.bits(block, 16);
             w.bits(1, 16);
             w.bits(42, 8);
         }
-        w.bits(6, 8); // SVC_DOWNLOAD error
+        w.bits(Opcode::SVC_DOWNLOAD.into(), 8); // Negative size carries an error.
         w.bits(0, 16);
         w.bits(u32::MAX, 32);
         for byte in b"missing\0" {
@@ -350,7 +467,10 @@ async fn service_commands_have_distinct_offsets_in_a_shared_datagram() -> Result
     assert_eq!(json["no_ops"], serde_json::json!(["SVC_NOP", "SVC_NOP"]));
     assert_eq!(json["voice"][0]["codec"], "OPUS");
     assert_eq!(json["voice"][1]["codec"], "SPEEX");
-    assert_eq!(field_value(&packet, "voice/1/codec"), 9);
+    assert_eq!(
+        field_value(&packet, "voice/1/codec"),
+        u32::from(Opcode::SVC_VOIP_SPEEX)
+    );
     assert_eq!(field_value(&packet, "voice/1/flags"), 1);
     assert_eq!(field_value(&packet, "voice/1/data/0"), 0xab);
     assert_eq!(field_value(&packet, "voice/1/data/1"), 0xcd);
@@ -512,9 +632,7 @@ async fn snapshot_eof_keeps_its_width_and_excludes_compressor_padding() -> Resul
         sequence: 785,
         ..Default::default()
     }));
-    message::Handler
-        .handle(&mut packet, Arc::new(RwLock::new(context(s))))
-        .await?;
+    dispatch(&mut packet, Arc::new(RwLock::new(context(s)))).await?;
     let json: Value = serde_json::from_str(&packet.content.json)?;
     assert_eq!(json["sequence"], 786);
     assert_eq!(json["padding_bits"], 6);
@@ -541,9 +659,7 @@ async fn empty_entity_delta_does_not_claim_the_terminator_or_eof() -> Result<()>
         sequence: 12389,
         ..Default::default()
     }));
-    message::Handler
-        .handle(&mut packet, Arc::new(RwLock::new(context(s))))
-        .await?;
+    dispatch(&mut packet, Arc::new(RwLock::new(context(s)))).await?;
     let json: Value = serde_json::from_str(&packet.content.json)?;
     let frame = &json["snapshot"];
     assert_eq!(frame["player"]["command_time_ms"], 1022473350);
@@ -710,7 +826,7 @@ async fn history_uses_message_sequence_and_shares_unchanged_entities() -> Result
 async fn a_playing_team_assignment_drops_the_session_without_input() -> Result<()> {
     let ctx = in_game();
     let mut packet = message(1, |w| server_command(w, 1, r#"cs 545 "n\Observer\t\1""#));
-    let outputs = message::Handler.handle(&mut packet, ctx).await?;
+    let outputs = dispatch(&mut packet, ctx).await?;
     assert!(
         outputs
             .iter()
@@ -783,7 +899,7 @@ async fn obituary_resolves_the_implicit_killer_and_only_links_transmitted_fields
         // ET_EVENTS + EV_OBITUARY, MOD_ROCKET_SPLASH, victim slot 2.
         entity_delta(w, 82, &[(11, 73, 8), (13, 7, 8), (18, 2, 10)]);
     });
-    message::Handler.handle(&mut packet, ctx).await?;
+    dispatch(&mut packet, ctx).await?;
     let json: Value = serde_json::from_str(&packet.content.json)?;
     let row = &json["snapshot"]["entities"][0];
     assert_eq!(row["name"], "OBITUARY");
@@ -903,14 +1019,17 @@ async fn corrupt_messages_do_not_commit_partial_state() -> Result<()> {
     for size in 0..=4 {
         let mut packet = Packet::default();
         packet.set_body(vec![0; size]);
-        assert!(
-            message::Handler
-                .handle(&mut packet, ctx.clone())
-                .await
-                .is_err()
-        );
+        assert!(dispatch(&mut packet, ctx.clone()).await.is_err());
     }
     for mut packet in [
+        // These opcodes only make sense inside the gamestate's nested stream.
+        message(1, |w| w.bits(Opcode::SVC_BASELINE.into(), 8)),
+        message(1, |w| w.bits(Opcode::SVC_CONFIGSTRING.into(), 8)),
+        message(1, |w| {
+            // A second snapshot would reuse the first one's sequence and offsets.
+            write_snapshot(w, 1, 0, 0, baseline_item);
+            write_snapshot(w, 1, 0, 0, baseline_item);
+        }),
         message(1, |w| {
             server_command(w, 1, "map_restart");
             w.bits(99, 8)
@@ -926,12 +1045,7 @@ async fn corrupt_messages_do_not_commit_partial_state() -> Result<()> {
             w.bits(52, 8)
         }),
     ] {
-        assert!(
-            message::Handler
-                .handle(&mut packet, ctx.clone())
-                .await
-                .is_err()
-        );
+        assert!(dispatch(&mut packet, ctx.clone()).await.is_err());
     }
     let guard = ctx.read().await;
     let session = Session::get(&guard)?;

@@ -1,10 +1,11 @@
 use async_trait::async_trait;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
 use crate::client::prelude::*;
 
+use super::opcodes::ConnectionlessOpcode as Opcode;
 use super::{Phase, Session};
 
 pub struct Builder;
@@ -16,13 +17,13 @@ impl OutputBuilder for Builder {
         let session = Session::get(&ctx)?;
         let mut packet = Packet::default();
         packet.set_type(PacketType::Outgoing);
-        packet.set_opcode(PacketOpcode::Text("getchallenge".into()));
+        packet.set_opcode(PacketOpcode::Text(Opcode::GET_CHALLENGE.into()));
         packet.set_packet_name("GET_CHALLENGE".into());
         // OpenArena uses the master game name of the original engine.
         let challenge = (session.nonce as i32).to_string();
         let game = "Quake3Arena";
         packet.set_body(format!("{challenge} {game}").into_bytes());
-        packet.set_packet_size(4 + "getchallenge ".len() + packet.content.body.len());
+        packet.set_packet_size(4 + Opcode::GET_CHALLENGE.len() + 1 + packet.content.body.len());
         field(&mut packet, "client_challenge", 0, challenge.len());
         field(&mut packet, "game", challenge.len() + 1, game.len());
         packet.set_json(serialize_packet_json(
@@ -32,7 +33,7 @@ impl OutputBuilder for Builder {
     }
 }
 
-fn field(packet: &mut Packet, key: &str, offset: usize, size: usize) {
+pub(super) fn field(packet: &mut Packet, key: &str, offset: usize, size: usize) {
     if size == 0 {
         return;
     }
@@ -46,7 +47,7 @@ fn connect(session: &Session) -> anyhow::Result<Packet> {
     let game = &session.config.game;
     let mut packet = Packet::default();
     packet.set_type(PacketType::Outgoing);
-    packet.set_opcode(PacketOpcode::Text("connect".into()));
+    packet.set_opcode(PacketOpcode::Text(Opcode::CONNECT.into()));
     packet.set_packet_name("CONNECT".into());
     let connection = &session.config.connection;
     let mut info = json!({
@@ -84,10 +85,32 @@ fn connect(session: &Session) -> anyhow::Result<Packet> {
     Ok(packet)
 }
 
-pub struct Handler;
+pub(super) struct HandshakeProcessor;
+
+impl Processor for HandshakeProcessor {
+    fn get_handlers(
+        &mut self,
+        opcode: &PacketOpcode,
+        _: &CtxMap,
+    ) -> anyhow::Result<Vec<Box<dyn PacketHandler>>> {
+        let PacketOpcode::Text(command) = opcode else {
+            return Ok(vec![]);
+        };
+        Ok(match command.as_str() {
+            Opcode::CHALLENGE_RESPONSE => vec![Box::new(Handshake::Challenge)],
+            Opcode::CONNECT_RESPONSE => vec![Box::new(Handshake::Connect)],
+            _ => vec![],
+        })
+    }
+}
+
+enum Handshake {
+    Challenge,
+    Connect,
+}
 
 #[async_trait]
-impl PacketHandler for Handler {
+impl PacketHandler for Handshake {
     async fn handle(
         &mut self,
         packet: &mut Packet,
@@ -98,66 +121,48 @@ impl PacketHandler for Handler {
             .trim_end_matches('\0')
             .to_owned();
         let mut data = json!({});
-        let command = match &packet.metadata.opcode {
-            PacketOpcode::Text(s) => s.clone(),
-            _ => return Ok(vec![]),
-        };
-        let challenge = command == "challengeresponse";
-        if challenge || command == "connectresponse" {
-            let mut cursor = 0;
-            for (key, part) in ["challenge", "client_challenge", "protocol"]
-                .into_iter()
-                .zip(text.split_ascii_whitespace())
+        let mut cursor = 0;
+        for (key, part) in ["challenge", "client_challenge", "protocol"]
+            .into_iter()
+            .zip(text.split_ascii_whitespace())
+        {
+            let start = cursor + text[cursor..].find(part).unwrap();
+            let value = part.parse::<i32>()?;
+            data[key] = value.into();
+            field(packet, key, start, part.len());
+            cursor = start + part.len();
+        }
+        packet.set_json(serialize_packet_json(&data)?);
+        let number = |name: &str| data[name].as_i64().map(|n| n as u32);
+        if matches!(self, Self::Challenge) && session.phase == Phase::Challenge {
+            // Older servers only return the server challenge.
+            if number("client_challenge").is_some_and(|nonce| nonce != session.nonce)
+                || (!session.config.game.legacy && number("client_challenge").is_none())
             {
-                let start = cursor + text[cursor..].find(part).unwrap();
-                let value = part.parse::<i32>()?;
-                data[key] = value.into();
-                field(packet, key, start, part.len());
-                cursor = start + part.len();
+                return Ok(vec![]);
             }
-            packet.set_json(serialize_packet_json(&data)?);
-            let number = |name: &str| data[name].as_i64().map(|n| n as u32);
-            if challenge && session.phase == Phase::Challenge {
-                // Older servers only return the server challenge.
-                if number("client_challenge").is_some_and(|nonce| nonce != session.nonce)
-                    || (!session.config.game.legacy && number("client_challenge").is_none())
-                {
-                    return Ok(vec![]);
-                }
-                if !session.config.game.legacy
-                    && number("protocol") != Some(session.config.game.protocol.into())
-                {
-                    return Ok(session
-                        .reject("Server does not advertise modern ioquake3 protocol 71".into()));
-                }
-                session.challenge = number("challenge")
-                    .ok_or_else(|| anyhow::anyhow!("Missing server challenge"))?;
-                session.phase = Phase::Connecting;
-                let reply = connect(&session)?;
-                return Ok(session.outputs(reply, false));
+            if !session.config.game.legacy
+                && number("protocol") != Some(session.config.game.protocol.into())
+            {
+                return Ok(
+                    session.reject("Server does not advertise modern ioquake3 protocol 71".into())
+                );
             }
-            if !challenge && session.phase == Phase::Connecting {
-                if number("challenge").is_some_and(|c| c != session.challenge)
-                    || (!session.config.game.legacy && number("challenge").is_none())
-                {
-                    return Ok(vec![]);
-                }
-                session.phase = Phase::Connected;
-                let reply = session.reply(false)?;
-                return Ok(session.outputs(reply, false));
+            session.challenge =
+                number("challenge").ok_or_else(|| anyhow::anyhow!("Missing server challenge"))?;
+            session.phase = Phase::Connecting;
+            let reply = connect(&session)?;
+            return Ok(session.outputs(reply, false));
+        }
+        if matches!(self, Self::Connect) && session.phase == Phase::Connecting {
+            if number("challenge").is_some_and(|c| c != session.challenge)
+                || (!session.config.game.legacy && number("challenge").is_none())
+            {
+                return Ok(vec![]);
             }
-        } else {
-            let printable: String = text
-                .chars()
-                .filter(|ch| !ch.is_control() || *ch == '\n')
-                .collect();
-            data["text"] = Value::String(printable.clone());
-            let size = packet.content.body.len();
-            field(packet, "text", 0, size);
-            packet.set_json(serialize_packet_json(&data)?);
-            if !session.connected() && matches!(command.as_str(), "print" | "disconnect") {
-                return Ok(session.reject(format!("OpenArena: {}", printable.trim())));
-            }
+            session.phase = Phase::Connected;
+            let reply = session.reply(false)?;
+            return Ok(session.outputs(reply, false));
         }
         Ok(vec![])
     }

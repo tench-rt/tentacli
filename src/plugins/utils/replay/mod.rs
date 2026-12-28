@@ -27,7 +27,7 @@ pub struct Input {
     pub realtime: Option<bool>,
 }
 
-#[cfg(feature = "tui")]
+/// Original timestamp in milliseconds, available before packet handlers run.
 pub(crate) struct ReplayTime(pub i64);
 
 #[derive(Default)]
@@ -240,6 +240,11 @@ impl Player {
             "Unexpected private packet in {label} recording"
         );
         let mut visible = Vec::new();
+        // Fast replay must keep the original spacing for time-dependent processors.
+        self.context
+            .write()
+            .await
+            .insert(ReplayTime(self.timestamp));
         if packet.metadata.packet_type == PacketType::Incoming {
             for processor in &mut stream.processors {
                 let outputs = match processor.process(&mut packet, self.context.clone()).await {
@@ -259,8 +264,6 @@ impl Player {
                             for request in requests {
                                 if let Request::SetContext(Some(update)) = request {
                                     let mut ctx = self.context.write().await;
-                                    #[cfg(feature = "tui")]
-                                    ctx.insert(ReplayTime(self.timestamp));
                                     update(&mut ctx);
                                     notify_observer(label, &ctx);
                                 }
