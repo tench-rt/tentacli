@@ -6,17 +6,39 @@ use tokio::sync::RwLock;
 
 use crate::client::prelude::*;
 
+use super::command::CommandProcessor;
 use super::decode::{Decoder, message_end};
+use super::download::DownloadProcessor;
+use super::gamestate::GameStateProcessor;
 use super::huffman::Reader;
 use super::network::apply_mask;
 use super::opcodes::ServerOpcode as Opcode;
-use super::world::{self, info};
-use super::{Session, pure, snapshot};
+use super::snapshot::SnapshotProcessor;
+use super::voice::VoiceProcessor;
+use super::world::info;
+use super::{Session, pure};
 
-pub struct Handler;
+pub(super) struct ChannelProcessor;
+
+impl Processor for ChannelProcessor {
+    fn get_handlers(
+        &mut self,
+        opcode: &PacketOpcode,
+        _: &CtxMap,
+    ) -> Result<Vec<Box<dyn PacketHandler>>> {
+        // There is no single opcode on a netchan header. The first service
+        // follows the Huffman-coded acknowledgement inside the payload.
+        Ok(match opcode {
+            PacketOpcode::None => vec![Box::new(Datagram)],
+            _ => vec![],
+        })
+    }
+}
+
+struct Datagram;
 
 #[async_trait]
-impl PacketHandler for Handler {
+impl PacketHandler for Datagram {
     async fn handle(
         &mut self,
         packet: &mut Packet,
@@ -43,9 +65,9 @@ impl PacketHandler for Handler {
 }
 
 #[derive(Default)]
-struct MessageState {
-    feed: Option<u32>,
-    disconnect: Option<String>,
+pub(super) struct MessageState {
+    pub(super) feed: Option<u32>,
+    pub(super) disconnect: Option<String>,
 }
 
 impl MessageState {
@@ -99,6 +121,80 @@ pub fn normalize(body: &mut [u8], session: &Session) -> Result<()> {
     Ok(())
 }
 
+// A service has no independent length or byte alignment. Its processor
+// consumes exactly one record and leaves the cursor on the next service.
+// Session changes remain local until the whole datagram reaches SVC_EOF.
+pub(super) struct Service<'a, 'wire> {
+    pub(super) opcode: u8,
+    pub(super) start: usize,
+    pub(super) decoder: &'a mut Decoder<'wire>,
+    pub(super) session: &'a mut Session,
+    pub(super) state: &'a mut MessageState,
+    pub(super) data: &'a mut Value,
+}
+
+impl Service<'_, '_> {
+    // Repeated commands have independent paths even when separated by other
+    // service types. Each enclosing range begins at its own opcode bit.
+    pub(super) fn append(
+        self,
+        field: &str,
+        read: impl FnOnce(&mut Decoder, &mut Session, &mut MessageState) -> Result<Value>,
+    ) -> Result<()> {
+        let index = self.data[field].as_array().map_or(0, Vec::len);
+        let key = format!("{field}/{index}");
+        let record = self
+            .decoder
+            .field_from(&key, self.start, |d| read(d, self.session, self.state))?;
+        match &mut self.data[field] {
+            Value::Null => self.data[field] = Value::Array(vec![record]),
+            Value::Array(records) => records.push(record),
+            _ => anyhow::bail!("Invalid OpenArena record list {field}"),
+        }
+        Ok(())
+    }
+}
+
+pub(super) trait ServiceProcessor {
+    fn process(&self, service: Service<'_, '_>) -> Result<()>;
+}
+
+struct NoOpProcessor;
+
+impl ServiceProcessor for NoOpProcessor {
+    fn process(&self, service: Service<'_, '_>) -> Result<()> {
+        service.append("no_ops", |_, _, _| Ok("SVC_NOP".into()))
+    }
+}
+
+fn processor(opcode: u8) -> Option<&'static dyn ServiceProcessor> {
+    Some(match opcode {
+        Opcode::SVC_NOP => &NoOpProcessor,
+        Opcode::SVC_GAMESTATE => &GameStateProcessor,
+        Opcode::SVC_SERVER_COMMAND => &CommandProcessor,
+        Opcode::SVC_DOWNLOAD => &DownloadProcessor,
+        Opcode::SVC_SNAPSHOT => &SnapshotProcessor,
+        Opcode::SVC_VOIP_SPEEX | Opcode::SVC_VOIP_OPUS => &VoiceProcessor,
+        // CONFIGSTRING and BASELINE are nested inside GAMESTATE. EOF belongs
+        // to the current stream and must be consumed by its caller.
+        _ => return None,
+    })
+}
+
+// Choose the displayed header independently of dispatch. A trailing command
+// must not hide a snapshot or the gamestate that started a recording.
+fn display_opcode(previous: u8, current: u8) -> u8 {
+    match current {
+        Opcode::SVC_NOP if previous != Opcode::SVC_EOF => previous,
+        Opcode::SVC_SERVER_COMMAND | Opcode::SVC_VOIP_SPEEX | Opcode::SVC_VOIP_OPUS
+            if !matches!(previous, Opcode::SVC_EOF | Opcode::SVC_NOP) =>
+        {
+            previous
+        }
+        _ => current,
+    }
+}
+
 fn parse(packet: &mut Packet, session: &mut Session) -> Result<(MessageState, Value)> {
     normalize(&mut packet.content.body, session)?;
     let (header, payload) = packet.content.body.split_at_mut(4);
@@ -116,75 +212,26 @@ fn parse(packet: &mut Packet, session: &mut Session) -> Result<(MessageState, Va
     session.incoming = seq;
     let mut result = MessageState::default();
     let mut data = json!({"sequence": seq, "reliable_ack": ack});
-    let mut commands = Vec::new();
-    let mut downloads = Vec::new();
-    let mut no_ops = Vec::new();
-    let mut voice = Vec::new();
     let mut main = Opcode::SVC_EOF;
     let eof = loop {
         let start = d.input.decoded.bit;
-        let op = d.input.byte()?;
-        match op {
-            Opcode::SVC_NOP => {
-                let key = format!("no_ops/{}", no_ops.len());
-                no_ops.push(d.field_from(&key, start, |_| Ok("SVC_NOP"))?);
-                if main == Opcode::SVC_EOF {
-                    main = op;
-                }
-            }
-            Opcode::SVC_GAMESTATE => {
-                ensure!(result.feed.is_none(), "Duplicate OpenArena gamestate");
-                let state =
-                    d.field_from("gamestate", start, |d| snapshot::gamestate(d, session))?;
-                result.feed = state["checksum_feed"].as_u64().map(|n| n as u32);
-                data["gamestate"] = state;
-                main = op;
-            }
-            Opcode::SVC_SERVER_COMMAND => {
-                let key = format!("commands/{}", commands.len());
-                let cmd = d.field_from(&key, start, |d| command(d, session, &mut result))?;
-                commands.push(cmd);
-                if matches!(main, Opcode::SVC_EOF | Opcode::SVC_NOP) {
-                    main = op;
-                }
-            }
-            Opcode::SVC_DOWNLOAD => {
-                let key = format!("downloads/{}", downloads.len());
-                downloads.push(d.field_from(&key, start, download)?);
-                main = op;
-            }
-            Opcode::SVC_SNAPSHOT => {
-                ensure!(
-                    data.get("snapshot").is_none(),
-                    "Duplicate OpenArena snapshot"
-                );
-                data["snapshot"] =
-                    d.field_from("snapshot", start, |d| snapshot::snapshot(d, session))?;
-                main = op;
-            }
-            Opcode::SVC_EOF => break start..d.input.decoded.bit,
-            Opcode::SVC_VOIP_SPEEX | Opcode::SVC_VOIP_OPUS => {
-                let key = format!("voice/{}", voice.len());
-                voice.push(d.field_from(&key, start, |d| voip(d, op, start))?);
-                if matches!(main, Opcode::SVC_EOF | Opcode::SVC_NOP) {
-                    main = op;
-                }
-            }
-            _ => anyhow::bail!("Unknown server opcode {op} at bit {}", d.input.bit),
+        let opcode = d.input.byte()?;
+        if opcode == Opcode::SVC_EOF {
+            break start..d.input.decoded.bit;
         }
+        let handler = processor(opcode).ok_or_else(|| {
+            anyhow::anyhow!("Unknown server opcode {opcode} at bit {}", d.input.bit)
+        })?;
+        handler.process(Service {
+            opcode,
+            start,
+            decoder: &mut d,
+            session,
+            state: &mut result,
+            data: &mut data,
+        })?;
+        main = display_opcode(main, opcode);
     };
-    if !commands.is_empty() {
-        data["commands"] = commands.into();
-    }
-    if !downloads.is_empty() {
-        data["downloads"] = downloads.into();
-    }
-    if !no_ops.is_empty() {
-        data["no_ops"] = no_ops.into();
-    }
-    if !voice.is_empty() {
-        data["voice"] = voice.into();
-    }
     let remaining = payload.len() * 8 - d.input.bit;
     message_end(&mut data, &mut d.offsets, "SVC_EOF", 4, eof, remaining);
     let decoded = d.input.decoded.data;
@@ -198,134 +245,23 @@ fn parse(packet: &mut Packet, session: &mut Session) -> Result<(MessageState, Va
     Ok((result, data))
 }
 
-fn command(d: &mut Decoder, session: &mut Session, result: &mut MessageState) -> Result<Value> {
-    let number = d.number("sequence", 32)?;
-    let start = d.input.decoded.bit;
-    let text = d.string("text", 1024)?;
-    let (cmd, args) = text.split_once(' ').unwrap_or((&text, ""));
-    d.substring("command", start, 0..cmd.len());
-    let mut row = json!({"sequence": number, "command": cmd, "text": text});
-    if number <= session.server_command_seq {
-        row["repeated"] = true.into();
-        return Ok(row);
-    }
-    session.server_command_seq = number;
-    session.server_command = Arc::from(text.as_str());
-    match cmd {
-        "cs" | "bcs0" | "bcs1" | "bcs2" => {
-            let (slot, raw) = args
-                .split_once(' ')
-                .ok_or_else(|| anyhow::anyhow!("Missing configstring"))?;
-            let index = slot.parse::<u16>()?;
-            let index_start = text.len() - args.len();
-            let value_start = text.len() - raw.trim_start().trim_start_matches('"').len();
-            let text = raw.trim().trim_matches('"');
-            // Long configstrings are split across a start, continuations and an end.
-            let value = match cmd {
-                "bcs0" => {
-                    session.long_config = Some((index, text.into()));
-                    return Ok(row);
-                }
-                "bcs1" | "bcs2" => {
-                    let (slot, mut value) = session
-                        .long_config
-                        .take()
-                        .ok_or_else(|| anyhow::anyhow!("Missing configstring start"))?;
-                    ensure!(
-                        slot == index && value.len() + text.len() < 8192,
-                        "Invalid configstring continuation"
-                    );
-                    value.push_str(text);
-                    if cmd == "bcs1" {
-                        session.long_config = Some((index, value));
-                        return Ok(row);
-                    }
-                    value
-                }
-                _ => text.into(),
-            };
-            if let Some(game) = &mut session.game {
-                if (world::PLAYERS..world::PLAYERS + world::MAX_CLIENTS).contains(&index) {
-                    // A nonempty replacement may be a rename, team or score change.
-                    let old = game.config(index);
-                    if old.is_empty() != value.is_empty() {
-                        row["player_change"] = if value.is_empty() {
-                            row["previous_name"] = game.player_name(index - world::PLAYERS).into();
-                            "PLAYER_LEFT"
-                        } else {
-                            "PLAYER_JOINED"
-                        }
-                        .into();
-                    }
-                }
-                Arc::make_mut(game).update(index, &value)?;
-            }
-            row["config"] = world::config_json(index, &value);
-            d.substring("config/index", start, index_start..index_start + slot.len());
-            if cmd == "cs" {
-                let end = value_start + value.len();
-                d.substring("config", start, index_start..end);
-                d.substring("config/value", start, value_start..end);
-                d.scope("config", |d| {
-                    d.config_fields(&row["config"], &value, start + value_start * 8)
-                });
-            }
-        }
-        "chat" | "tchat" => {
-            let begin = text.len() - args.trim_start_matches('"').len();
-            let message = args.trim_matches('"');
-            d.substring("message", start, begin..begin + message.len());
-            row["message"] = world::plain(message).into();
-        }
-        "disconnect" => result.disconnect = Some(args.trim_matches('"').to_owned()),
-        "map_restart" => session.reset_map(),
-        _ => {}
-    }
-    Ok(row)
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-fn download(d: &mut Decoder) -> Result<Value> {
-    // Inspect advertised blocks only. The observer never installs server files.
-    let block = d.number("block", 16)?;
-    let mut row = json!({"block": block});
-    if block == 0 {
-        let size = d.number("file_size_bytes", 32)? as i32;
-        // A negative size announces an error string instead of block data.
-        row["file_size_bytes"] = size.into();
-        if size < 0 {
-            row["error"] = d.string("error", 1024)?.into();
-            return Ok(row);
+    #[test]
+    fn only_top_level_service_records_start_a_processor() {
+        for &opcode in Opcode::ALL {
+            let nested_or_end = matches!(
+                opcode,
+                Opcode::SVC_CONFIGSTRING | Opcode::SVC_BASELINE | Opcode::SVC_EOF
+            );
+            assert_eq!(
+                processor(opcode).is_some(),
+                !nested_or_end,
+                "{:?}",
+                Opcode::get_opcode_name(opcode)
+            );
         }
     }
-    let len = d.number("size_bytes", 16)?;
-    row["size_bytes"] = len.into();
-    row["data"] = d.bytes("data", len as usize)?.into();
-    Ok(row)
-}
-
-fn voip(d: &mut Decoder, op: u8, start: usize) -> Result<Value> {
-    let codec = d.field_from("codec", start, |_| {
-        Ok(if op == Opcode::SVC_VOIP_SPEEX {
-            "SPEEX"
-        } else {
-            "OPUS"
-        })
-    })?;
-    let sender = d.number("client_id", 16)?;
-    let generation = d.number("generation", 8)?;
-    let sequence = d.number("sequence", 32)?;
-    let frames = d.number("frames", 8)?;
-    let size = d.number("size_bytes", 16)?;
-    let flags = d.number("flags", 2)?;
-    let data = d.bytes("data", size as usize)?;
-    Ok(json!({
-        "codec": codec,
-        "client_id": sender,
-        "generation": generation,
-        "sequence": sequence,
-        "frames": frames,
-        "size_bytes": size,
-        "flags": super::labels::mask(flags, &["SPATIAL", "DIRECT"]),
-        "data": data,
-    }))
 }

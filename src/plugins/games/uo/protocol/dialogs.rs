@@ -5,7 +5,7 @@ use serde_json::json;
 use super::{Fields, Opcode, Text};
 use crate::plugins::games::uo::inspection::masks;
 
-pub(super) fn menu(f: &mut Fields) -> Result<()> {
+pub(in super::super) fn menu(f: &mut Fields) -> Result<()> {
     layout!(f, serial: u32, menu: u16, question: text8);
     let count = f.u8("count")?;
     f.list("entries", count.into(), |f| {
@@ -107,7 +107,7 @@ fn gump_block(f: &mut Fields, name: &str) -> Result<Vec<u8>> {
     f.expand(len - 4, |block| inflate(block, size))
 }
 
-pub(super) fn gump(f: &mut Fields, opcode: u8) -> Result<()> {
+pub(in super::super) fn gump(f: &mut Fields, opcode: u8) -> Result<()> {
     layout!(f, serial: u32, gump: u32, x: i32, y: i32);
     if opcode == Opcode::DISPLAY_GUMP {
         f.text16("layout")?;
@@ -140,7 +140,7 @@ pub(super) fn gump(f: &mut Fields, opcode: u8) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn house(f: &mut Fields) -> Result<()> {
+pub(in super::super) fn house(f: &mut Fields) -> Result<()> {
     let compression = f.u8("compression")?;
     layout!(f, response: boolean, serial: u32, revision: u32);
     let tiles = f.u16("tile_count")?;

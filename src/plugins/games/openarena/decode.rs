@@ -6,6 +6,11 @@ use std::ops::Range;
 use super::huffman::Reader;
 use crate::client::prelude::*;
 
+// Both engine string limits include the terminating NUL. Configstrings may
+// span several reliable commands, each with the smaller single-command limit.
+pub(super) const MAX_STRING_CHARS: usize = 1024;
+pub(super) const CONFIGSTRING_BYTES: usize = 8192;
+
 #[derive(Default)]
 pub struct Offsets {
     pub bytes: HashMap<String, MetadataValue>,

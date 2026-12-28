@@ -2,13 +2,13 @@
 
 Tentacli is a plugin-based framework for exploring network protocols. It connects directly to one or more servers as a client and shows only its own traffic.
 
-Inspect decoded fields alongside packet bytes in [**WoW WotLK**](src/plugins/games/wow/wotlk/PROTOCOL.md), [**Ultima Online Classic**](src/plugins/games/uo/PROTOCOL.md#connecting-to-a-shard) or [**OpenArena**](src/plugins/games/openarena/PROTOCOL.md). UO requires an unencrypted connection. OpenArena joins as a spectator.
+Inspect decoded fields alongside packet bytes in [**WoW WotLK**](src/plugins/games/wow/wotlk/PROTOCOL.md), [**Ultima Online Classic**](src/plugins/games/uo/PROTOCOL.md#connecting-to-a-shard), [**OpenArena**](src/plugins/games/openarena/PROTOCOL.md) or [**Barony**](src/plugins/games/barony/README.md). UO requires an unencrypted connection. OpenArena joins as a spectator. Barony uses one Direct-IP lobby slot.
 
 ![Filtering packets by GUID and tracking an NPC in Tentacli's Object Viewer and Object Observer](https://github.com/user-attachments/assets/75445232-e7ce-4ebf-b109-a9a29fc2fffe)
 
 Press `F1` or `?` for keyboard shortcuts. In text fields, use `F1` so you can still type `?`. Click a tab or use `↑` and `↓` to switch groups. A matching border highlights the selected panel while the rest of the interface dims. Global shows app-wide shortcuts without changing the background. Use `Page Up` and `Page Down` to see more commands, then press `Esc` to return.
 
-Press `A` to switch between packets and **Activity**. Follow combat, chat, emotes, crafting, item use and nearby players in [WoW](src/plugins/games/wow/wotlk/PROTOCOL.md#activity) and [UO](src/plugins/games/uo/PROTOCOL.md#activity), or [watch an OpenArena match](src/plugins/games/openarena/PROTOCOL.md#watching-a-match). Known spell names appear beside their IDs and in the details pane. Press `→` to inspect the source packet and `Esc` to return. Events with a decoded field highlight its bytes in HEX.
+Press `A` to switch between packets and **Activity**. Follow combat, chat, emotes, crafting, item use and nearby players in [WoW](src/plugins/games/wow/wotlk/PROTOCOL.md#activity) and [UO](src/plugins/games/uo/PROTOCOL.md#activity), [watch an OpenArena match](src/plugins/games/openarena/PROTOCOL.md#watching-a-match) or [track Barony entities and level changes](src/plugins/games/barony/README.md). Known spell names appear beside their IDs and in the details pane. Press `→` to inspect the source packet and `Esc` to return. Events with a decoded field highlight its bytes in HEX.
 
 Activity groups consecutive updates such as movement by action. Another visible action, including chat, ends the group. Press `Enter` on `▸ MOVEMENT ×84` to see the objects involved. Select one with `↑↓` and press `Enter` again to see its individual moves. Press `←` to go back up the group or `F` on an object to filter both views. The event count includes folded rows.
 

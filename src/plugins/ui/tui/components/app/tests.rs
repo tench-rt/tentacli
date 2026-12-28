@@ -1,4 +1,9 @@
 use super::*;
+#[cfg(all(
+    feature = "barony",
+    not(any(feature = "uo", feature = "wow-wotlk", feature = "oa"))
+))]
+use crate::plugins::games::barony as game;
 #[cfg(all(feature = "oa", not(any(feature = "uo", feature = "wow-wotlk"))))]
 use crate::plugins::games::openarena as game;
 #[cfg(feature = "uo")]
@@ -14,6 +19,8 @@ use serde_json::{Value, json};
 
 #[cfg(feature = "oa")]
 mod activity;
+#[cfg(feature = "barony")]
+mod barony;
 #[cfg(any(feature = "wow-wotlk", feature = "uo"))]
 mod game_activity;
 mod help;
@@ -24,14 +31,20 @@ fn id_field() -> &'static str {
         "serial"
     } else if cfg!(feature = "wow-wotlk") {
         "guid"
-    } else {
+    } else if cfg!(feature = "oa") {
         "entity_id"
+    } else {
+        "uid"
     }
 }
 
 async fn app() -> App {
+    app_with_context(SharedContext::default()).await
+}
+
+async fn app_with_context(context: SharedContext) -> App {
     let mut app = App::new("TENTACLI");
-    app.objects = Objects::new(SharedContext::default());
+    app.objects = Objects::new(context);
     app.register_all(Arc::new(AsyncEventEmitter::new()))
         .await
         .unwrap();
@@ -754,8 +767,9 @@ async fn history_rotates_full_files_without_renumbering_search_results() {
         let OutputItem::Packet(packet) = row else {
             unreachable!()
         };
-        for chunk in packet.content.body.chunks_exact_mut(4) {
-            chunk.copy_from_slice(&words.next().unwrap());
+        let (chunks, _) = packet.content.body.as_chunks_mut::<4>();
+        for chunk in chunks {
+            *chunk = words.next().unwrap();
         }
     }
     app.append(label, 0, rows).await.unwrap();

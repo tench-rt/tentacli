@@ -1,0 +1,14 @@
+# Override locally using TENTACLI_CONFIG_DIR/barony/connection.toml.
+[connection]
+# Direct-IP / LAN lobby. Match the port configured in Barony.
+host = "127.0.0.1:57165"
+# Must match the host's exact VERSION string (including any prefix).
+version = "v5.0.2"
+
+[character]
+name = "Observer"
+class = 0
+# "male" or "female"
+sex = "male"
+race = 0
+appearance = 0

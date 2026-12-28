@@ -11,7 +11,7 @@ use crate::client::MetadataValue;
 use crate::client::packet::PacketMetadata;
 
 #[derive(Clone, Copy)]
-pub(super) enum Text {
+pub(in super::super) enum Text {
     Utf8,
     Big,
     Little,
@@ -59,7 +59,7 @@ type Object = Map<String, Value>;
 type Inspection = (String, Vec<Range<usize>>, Vec<u8>);
 
 #[derive(Default)]
-pub(super) struct Fields<'a> {
+pub(in super::super) struct Fields<'a> {
     input: Option<&'a [u8]>,
     output: Vec<u8>,
     pos: usize,

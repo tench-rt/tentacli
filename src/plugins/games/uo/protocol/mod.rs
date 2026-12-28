@@ -11,24 +11,33 @@ use crate::plugins::games::uo::inspection::Inspector;
 use crate::plugins::games::uo::opcodes::{Opcode, packet_length};
 use crate::plugins::games::uo::{game, login, network};
 
-use fields::{Fields, Text};
+pub(super) use fields::{Fields, Text};
 
 // Consecutive named fields in wire order. Conditional sections, strings and
 // nested records use the same cursor so the TUI can highlight their byte ranges.
 macro_rules! layout {
+    // As a handler, a fixed layout reads one server payload. Nested records use
+    // the cursor form below so every field keeps its offset in the same body.
+    ($first:ident: $($fields:tt)+) => {
+        |packet, _| $crate::plugins::games::uo::protocol::read(packet, |f, _| {
+            $crate::plugins::games::uo::protocol::layout!(f, $first: $($fields)+);
+            Ok(())
+        })
+    };
     ($f:ident, $($name:ident: $method:ident $(($($arg:expr),*))?),+ $(,)?) => {{
         $($f.$method(stringify!($name) $(, $($arg),*)?)?;)+
     }};
 }
 
+pub(super) use layout;
+
 mod commands;
-mod dialogs;
+pub(super) mod dialogs;
 mod fields;
-mod items;
+pub(super) mod items;
 mod legacy;
-mod messages;
+pub(super) mod messages;
 mod requests;
-mod world;
 
 /// Inspect exactly one packet. The caller supplies the direction because the
 /// client and server reuse IDs such as 0x22, 0x3A and 0xD6 for different layouts.
@@ -48,8 +57,8 @@ pub fn decode(frame: &[u8], direction: PacketType, config: &Config) -> Result<Pa
 }
 
 pub(super) fn inspect_incoming(packet: &mut Packet, config: &Config) -> Result<()> {
-    if !login::inspect(packet)? && !game::inspect(packet, config)? {
-        game::world::inspect(packet, config)?;
+    if !login::inspect(packet)? {
+        game::inspect(packet, config)?;
     }
     Ok(())
 }
@@ -104,12 +113,30 @@ pub(super) fn frame(opcode: u8, variable: bool, body: &[u8]) -> Result<Vec<u8>> 
 }
 
 pub(super) fn inspect(packet: &mut Packet, config: &Config) -> Result<()> {
+    let outgoing = packet.metadata.packet_type == PacketType::Outgoing;
+    inspect_fields(packet, |f, opcode| process(f, opcode, outgoing, config))
+}
+
+pub(super) fn read(
+    packet: &mut Packet,
+    layout: impl FnOnce(&mut Fields, u8) -> Result<()>,
+) -> Result<()> {
+    inspect_fields(packet, |f, opcode| {
+        layout(f, opcode)?;
+        Ok(true)
+    })
+}
+
+fn inspect_fields(
+    packet: &mut Packet,
+    layout: impl FnOnce(&mut Fields, u8) -> Result<bool>,
+) -> Result<()> {
     let PacketOpcode::U8(opcode) = packet.metadata.opcode else {
         return Ok(());
     };
     let outgoing = packet.metadata.packet_type == PacketType::Outgoing;
     let mut f = Fields::reader(&packet.content.body);
-    let handled = match process(&mut f, opcode, outgoing, config) {
+    let handled = match layout(&mut f, opcode) {
         Ok(handled) => handled,
         Err(error) => {
             // A failed handler still produces a hex trace. A truncated packet
@@ -203,7 +230,6 @@ fn process(f: &mut Fields, opcode: u8, outgoing: bool, config: &Config) -> Resul
             f.alias("server_send_time_ms", "server_send_time");
             layout!(f, client_time_ms: u64, server_receive_time_ms: u64, server_send_time_ms: u64)
         }
-        _ if !outgoing && world::inspect(f, opcode, config)? => {}
         _ => return legacy::inspect(f, opcode),
     }
     Ok(true)

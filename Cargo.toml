@@ -75,6 +75,7 @@ default = ["wow-wotlk", "tui"]
 default-dbg = ["wow-wotlk", "dbg-ui"]
 
 # Game plugins
+barony = []
 oa = ["rand", "dep:md4", "dep:zip", "flate2"] # OpenArena
 uo = ["flate2", "dep:crc32fast", "dep:tempfile"] # Ultima Online
 wow-wotlk = ["bitflags", "flate2", "sha-1", "hmac-sha", "rand", "num-bigint"] # World of Warcraft: Wrath of the Lich King

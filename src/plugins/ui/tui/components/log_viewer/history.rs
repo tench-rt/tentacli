@@ -443,7 +443,15 @@ impl History {
         self.cursors[mode].count
     }
 
-    #[cfg(all(test, any(feature = "wow-wotlk", feature = "uo", feature = "oa")))]
+    #[cfg(all(
+        test,
+        any(
+            feature = "barony",
+            feature = "wow-wotlk",
+            feature = "uo",
+            feature = "oa"
+        )
+    ))]
     pub fn retained(&self) -> usize {
         self.next - self.discarded()
     }

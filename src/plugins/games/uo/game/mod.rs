@@ -5,12 +5,35 @@ use tokio::sync::mpsc::Sender;
 use tokio_util::sync::CancellationToken;
 
 mod activity;
+mod books;
+mod character;
+mod chat;
+mod combat;
 mod create_character;
+mod dialog;
+mod editing;
+mod effects;
+mod environment;
+mod extension;
 mod game_login;
 mod init;
+mod item;
+mod map;
+mod mobile;
+mod movement;
 mod ping;
+#[cfg(test)]
+mod processor_tests;
+mod processors;
+mod requests;
+mod resource;
 mod select_character;
-pub(super) mod world;
+mod session;
+mod skills;
+mod sound;
+mod support;
+mod timing;
+mod trade;
 
 use crate::client::prelude::*;
 use crate::plugins::games::uo::config::Config;
@@ -20,7 +43,13 @@ use crate::plugins::games::uo::inspection::{CatalogLoad, Inspector};
 use crate::plugins::games::uo::login;
 use crate::plugins::games::uo::network::{PacketReader, PacketSerializer};
 
-pub(super) fn inspect(packet: &mut Packet, config: &Config) -> anyhow::Result<bool> {
+pub(super) fn passive_processors() -> Vec<Box<dyn Processor>> {
+    let mut processors = processors::incoming();
+    processors.push(Box::new(init::PreviewProcessor));
+    processors
+}
+
+pub(super) fn inspect(packet: &mut Packet, config: &Config) -> anyhow::Result<()> {
     use crate::plugins::games::uo::opcodes::Opcode;
     match u8::try_from(&packet.metadata.opcode)? {
         Opcode::CHARACTER_LIST => {
@@ -32,12 +61,11 @@ pub(super) fn inspect(packet: &mut Packet, config: &Config) -> anyhow::Result<bo
         Opcode::SUPPORTED_FEATURES => {
             init::Features::unpack(packet)?;
         }
-        Opcode::LOGIN_CONFIRM => {
-            init::LoginConfirm::unpack(packet)?;
-        }
-        _ => return Ok(false),
+        Opcode::CLIENT_VERSION => return init::inspect_version(packet),
+        Opcode::LOGOUT_ACK => return init::inspect_logout(packet),
+        _ => return processors::inspect(packet, config),
     }
-    Ok(true)
+    Ok(())
 }
 
 pub const PLUGIN_LABEL: &str = "uo-game";
@@ -224,10 +252,11 @@ impl ProcessorPlugin for Processors {
     }
 
     fn get_processors(&self) -> Vec<Box<dyn Processor>> {
-        vec![
-            Box::new(init::InitProcessor::default()),
-            Box::new(world::WorldProcessor),
-        ]
+        let mut processors: Vec<Box<dyn Processor>> =
+            vec![Box::new(init::InitProcessor::default())];
+        processors.extend(processors::incoming());
+        processors.push(Box::new(requests::RequestProcessor));
+        processors
     }
 
     fn label(&self) -> ServerLabel {

@@ -101,7 +101,11 @@ pub struct Processors;
 
 impl ProcessorPlugin for Processors {
     fn get_processors(&self) -> Vec<Box<dyn Processor>> {
-        vec![Box::new(AuthProcessor)]
+        // Shards can send game data before the relay. Decode it without
+        // running game login actions such as character selection.
+        let mut processors: Vec<Box<dyn Processor>> = vec![Box::new(AuthProcessor)];
+        processors.extend(super::game::passive_processors());
+        processors
     }
 
     fn label(&self) -> ServerLabel {
@@ -137,7 +141,7 @@ impl Processor for AuthProcessor {
             Opcode::SERVER_LIST => vec![Box::new(select_server::Handler)],
             Opcode::SERVER_RELAY => vec![Box::new(server_relay::Handler)],
             Opcode::LOGIN_REJECT | Opcode::POPUP_MESSAGE => vec![Box::new(super::LoginMessage)],
-            _ => vec![Box::new(super::game::world::Handler)],
+            _ => vec![],
         })
     }
 }

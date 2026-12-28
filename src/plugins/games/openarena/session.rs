@@ -7,7 +7,7 @@ use serde_json::json;
 use crate::client::prelude::*;
 
 use super::config::Config;
-use super::decode::{Offsets, message_end};
+use super::decode::{MAX_STRING_CHARS, Offsets, message_end};
 use super::follow::Follow;
 use super::huffman::Writer;
 use super::network::{FRAGMENT_SIZE, apply_mask, checksum};
@@ -138,7 +138,7 @@ impl Session {
     pub fn queue(&mut self, command: String) -> Result<()> {
         // Quake III keeps the last 64 reliable commands for acknowledgements.
         ensure!(
-            command.len() < 1024,
+            command.len() < MAX_STRING_CHARS,
             "OpenArena command exceeds MAX_STRING_CHARS"
         );
         let seq = self.commands.back().map_or(1, |(seq, _)| seq + 1);

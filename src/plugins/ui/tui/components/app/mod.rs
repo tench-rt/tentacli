@@ -18,7 +18,15 @@ use tokio_util::sync::CancellationToken;
 
 pub mod events;
 mod save;
-#[cfg(all(test, any(feature = "uo", feature = "wow-wotlk", feature = "oa")))]
+#[cfg(all(
+    test,
+    any(
+        feature = "barony",
+        feature = "uo",
+        feature = "wow-wotlk",
+        feature = "oa"
+    )
+))]
 mod tests;
 mod time;
 
@@ -305,7 +313,15 @@ impl App {
         moved
     }
 
-    #[cfg(all(test, any(feature = "uo", feature = "oa", feature = "wow-wotlk")))]
+    #[cfg(all(
+        test,
+        any(
+            feature = "barony",
+            feature = "uo",
+            feature = "oa",
+            feature = "wow-wotlk"
+        )
+    ))]
     async fn append(
         &mut self,
         label: ServerLabel,

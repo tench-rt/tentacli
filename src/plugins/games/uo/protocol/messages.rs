@@ -34,7 +34,7 @@ pub(super) fn profile(f: &mut Fields, outgoing: bool) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn affix(f: &mut Fields) -> Result<()> {
+pub(in super::super) fn affix(f: &mut Fields) -> Result<()> {
     layout!(
         f,
         serial: u32,
@@ -92,7 +92,7 @@ fn bulletin_lines(f: &mut Fields, terminated: bool) -> Result<()> {
     })
 }
 
-pub(super) fn chat(f: &mut Fields) -> Result<()> {
+pub(in super::super) fn chat(f: &mut Fields) -> Result<()> {
     let command = f.u16("command")?;
     if !f.has("language") {
         return Ok(());
@@ -174,7 +174,7 @@ pub(super) fn speech(f: &mut Fields) -> Result<()> {
     f.terminated("text", Text::Utf8)
 }
 
-pub(super) fn transfer(f: &mut Fields) -> Result<()> {
+pub(in super::super) fn transfer(f: &mut Fields) -> Result<()> {
     layout!(f, marker: u32, transfer_id: u32, reserved: u32, flags: mask(4, &[]));
     f.until_zero("items", 0, |f| {
         layout!(f, serial: u32, length: u32, localized_text_id: u32, text: text8, delimiter: u16);

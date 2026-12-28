@@ -2,10 +2,21 @@ use binrw::BinRead;
 use serde::Serialize;
 
 use crate::client::prelude::*;
+use crate::plugins::games::uo::{opcodes::Opcode, protocol};
+
+use super::processors::Decode;
+
+pub(super) fn handler(opcode: u8) -> Option<Decode> {
+    Some(Decode(match opcode {
+        Opcode::SKILLS => |packet, _| Skills::unpack(packet).map(drop),
+        Opcode::UPDATE_SKILL_DATA => protocol::inspect,
+        _ => return None,
+    }))
+}
 
 #[derive(Packet, BinRead, Serialize, FieldsMetadata)]
 #[br(big)]
-pub(super) struct Skills {
+struct Skills {
     update_type: u8,
     #[br(parse_with = read_skills, args(update_type))]
     skills: Vec<Skill>,
