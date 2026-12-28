@@ -16,10 +16,11 @@ use crate::client::{Activity, MsgType, PacketType, ServerLabel};
 use crate::plugins::tui::components::app::OutputItem;
 use crate::plugins::tui::components::list::ItemType;
 use crate::plugins::tui::components::objects::{Exclusions, Objects};
+use crate::plugins::tui::components::shortcuts::{INSPECT, Shortcut, hints, shortcut};
 use crate::plugins::tui::layout::{Values, split_vertical};
 use crate::plugins::tui::theme::{
-    EXCLUDED_FG, HEADER_BG, KEY_BTN_BG, KEY_BTN_FG, MATCH_BG, MUTED, PANEL_BG, PIN_FG, RECORD_BG,
-    TITLE_BG, TITLE_FG, excluded_style, match_style,
+    EXCLUDED_FG, HEADER_BG, MATCH_BG, MUTED, PANEL_BG, PIN_FG, RECORD_BG, TITLE_BG, TITLE_FG,
+    excluded_style, match_style,
 };
 use crate::plugins::tui::theme::{LIST_HIGHLIGHT_BG, LIST_HIGHLIGHT_FG};
 use crate::plugins::tui::traits::{Focusable, UIComponent};
@@ -128,6 +129,32 @@ impl LogViewer {
         self.history.push(row, self.activity.enabled as usize).await
     }
 
+    pub fn shortcuts(&self) -> Vec<Shortcut> {
+        let mut keys = Vec::new();
+        if self.can_toggle() {
+            keys.push(if self.in_activity() {
+                shortcut("A", "Packets").explain("Switch to packets")
+            } else {
+                shortcut("A", "Activity").explain("Switch to Activity")
+            });
+        }
+        if self.filter_target().is_some() {
+            keys.push(shortcut("Esc", "Clear filter"));
+        }
+        keys.extend([
+            shortcut("↑↓", "Browse").explain("Previous or next entry"),
+            shortcut("Home/End", "First/last").explain("First entry or follow latest"),
+            INSPECT.hint_if(false),
+        ]);
+        if self.in_activity() {
+            keys.push(shortcut("PgUp/Dn", "Scroll HEX"));
+        }
+        if self.filter_target().is_none() {
+            keys.push(shortcut("Esc", "Resume auto-scroll").hint_if(false));
+        }
+        keys
+    }
+
     fn format_count(&self, key: ItemType) -> String {
         let value = *self.history.counter.get(&key).unwrap_or(&0);
         match value {
@@ -168,15 +195,21 @@ impl LogViewer {
     }
 }
 
-impl UIComponent for LogViewer {
-    fn render(&mut self, frame: &mut Frame, rect: Rect) {
-        let [top, bottom] = split_vertical(
+impl LogViewer {
+    pub fn layout(rect: Rect) -> [Rect; 2] {
+        split_vertical(
             rect,
             Values::Mins([
                 rect.height.saturating_sub(STATS_BLOCK_HEIGHT),
                 STATS_BLOCK_HEIGHT,
             ]),
-        );
+        )
+    }
+}
+
+impl UIComponent for LogViewer {
+    fn render(&mut self, frame: &mut Frame, rect: Rect) {
+        let [top, bottom] = Self::layout(rect);
 
         let activity = self.activity.enabled;
         let count = self.history.count(activity as usize);
@@ -227,64 +260,10 @@ impl UIComponent for LogViewer {
                 .push(Span::raw(" Searching older pages… ").fg(MUTED));
         }
 
-        let instructions = Line::from(vec![
-            Span::styled(
-                "To navigate use ",
-                Style::new().add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                "<ArrowDown/Up>",
-                Style::new()
-                    .fg(KEY_BTN_FG)
-                    .bg(KEY_BTN_BG)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(" and ", Style::new().add_modifier(Modifier::BOLD)),
-            Span::styled(
-                "<Home/End>",
-                Style::new()
-                    .fg(KEY_BTN_FG)
-                    .bg(KEY_BTN_BG)
-                    .add_modifier(Modifier::BOLD),
-            ),
-        ]);
-
-        let instructions = if self.can_toggle() {
-            let mut keys = vec![
-                Span::raw(" A ").fg(KEY_BTN_FG).bg(KEY_BTN_BG).bold(),
-                Span::raw(if activity { " Packets " } else { " Activity " }).bold(),
-            ];
-            if self.filter_target().is_some() {
-                keys.push(Span::styled(" Esc ", match_style()));
-                keys.push(
-                    Span::raw(" Clear filter ")
-                        .fg(MATCH_BG)
-                        .bg(RECORD_BG)
-                        .bold(),
-                );
-            }
-            if self.filter_target().is_none() || top.width >= 42 {
-                keys.push(Span::raw(" ↑↓ Browse ").fg(MUTED));
-            }
-            if top.width >= 55 {
-                keys.push(Span::raw(" Home/End ").fg(MUTED));
-            }
-            Line::from(keys)
-        } else if self.filter_target().is_some() {
-            Line::from(vec![
-                Span::styled(" Esc ", match_style()),
-                Span::raw(" Clear filter ")
-                    .fg(MATCH_BG)
-                    .bg(RECORD_BG)
-                    .bold(),
-                Span::raw("  ↑↓ Browse ").bold(),
-            ])
-        } else {
-            instructions
-        };
+        let instructions = hints(self.shortcuts(), top.width.saturating_sub(2));
         let block = Block::bordered()
             .title(title)
-            .title_bottom(instructions.centered())
+            .title_bottom(instructions)
             .border_set(border::ROUNDED);
 
         frame.render_widget(block, top);

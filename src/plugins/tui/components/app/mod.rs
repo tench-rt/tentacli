@@ -25,10 +25,12 @@ use crate::client::SharedContext;
 use crate::client::prelude::*;
 use crate::events_runtime;
 use crate::plugins::tui::components::app::events::{ChoicesEvent, ClearFilter, ExclusionsChanged};
+use crate::plugins::tui::components::help::{Group, Help};
 use crate::plugins::tui::components::json_navigator::{self, JsonNavigator};
 use crate::plugins::tui::components::log_viewer::LogViewer;
 use crate::plugins::tui::components::modal::Modal;
 use crate::plugins::tui::components::objects::Objects;
+use crate::plugins::tui::components::shortcuts::{F1_HELP, HELP, OBJECTS, QUIT, SAVE};
 use crate::plugins::tui::events::traits::{
     EventHandler, EventSystem, EventsRuntime, WithEventSystem,
 };
@@ -47,6 +49,7 @@ pub struct App {
     // app components
     modal: Modal,
     save: save::Save,
+    help: Option<Help>,
     missed: u64,
     objects: Objects,
     log_viewer: LogViewer,
@@ -61,7 +64,52 @@ impl App {
         }
     }
 
+    fn editing(&self) -> bool {
+        !self.modal.opened()
+            && (self.save.editing() || (!self.save.open && self.objects.searching()))
+    }
+
+    fn keyboard_help(&mut self) -> Help {
+        let mut help = Help::default();
+        let mut global = vec![HELP, QUIT];
+        let view = if self.log_viewer.in_activity() {
+            Group::Activity
+        } else {
+            Group::Log
+        };
+        help.section(view, self.log_viewer.shortcuts(), false);
+        help.section(
+            Group::Json,
+            self.json_navigator.shortcuts(),
+            self.json_navigator.holds_focus(),
+        );
+        if self.objects.available() {
+            global.push(OBJECTS);
+            self.objects.add_help(&mut help);
+        }
+        if self.save.recorder.is_some() {
+            global.push(SAVE);
+            help.section(Group::Save, self.save.shortcuts(), self.save.open);
+        }
+        if self.modal.opened() {
+            help.section(Group::Choices, self.modal.shortcuts(), true);
+        }
+        help.section(Group::Global, global, false);
+        help
+    }
+
     async fn key(&mut self, event: KeyEvent) -> anyhow::Result<()> {
+        if let Some(help) = &mut self.help {
+            match event.code {
+                KeyCode::Esc | KeyCode::Char('?') | KeyCode::F(1) => self.help = None,
+                code => help.navigate(code),
+            }
+            return Ok(());
+        }
+        if event.code == KeyCode::F(1) || (event.code == KeyCode::Char('?') && !self.editing()) {
+            self.help = Some(self.keyboard_help());
+            return Ok(());
+        }
         if !self.modal.holds_focus() && self.save.key(event) {
             return Ok(());
         }
@@ -225,7 +273,10 @@ impl App {
             loop {
                 let mut all_echoes: Vec<Echo> = app.try_update_all().await?;
                 guard.capture_mouse(
-                    app.objects.holds_focus() && !app.modal.holds_focus() && !app.save.open,
+                    app.help.is_some()
+                        || (app.objects.holds_focus()
+                            && !app.modal.holds_focus()
+                            && !app.save.open),
                 )?;
 
                 tokio::select! {
@@ -241,7 +292,10 @@ impl App {
                         }
                         match event {
                             Event::Key(event) if event.kind != KeyEventKind::Release => app.key(event).await?,
-                            Event::Mouse(event) if guard.mouse => app.objects.mouse(event),
+                            Event::Mouse(event) if guard.mouse => match &mut app.help {
+                                Some(help) => help.mouse(event),
+                                None => app.objects.mouse(event),
+                            },
                             _ => {}
                         }
                     },
@@ -291,6 +345,7 @@ impl App {
                                     for req in requests {
                                         if let Request::InitChoice(items, _) = &req {
                                             target = label;
+                                            app.help = None;
                                             app.emit_down(ChoicesEvent(items.clone())).await?;
                                         }
                                     }
@@ -393,21 +448,26 @@ impl UIComponent for App {
                 .add_modifier(Modifier::BOLD),
         ]);
 
-        let block = Block::bordered()
-            .title_bottom(info.right_aligned())
-            .border_set(border::EMPTY);
-
-        frame.render_widget(block, rect);
-
         let hint_area = Rect {
-            x: rect.x + 2,
+            x: rect.x + 1,
             y: rect.y + rect.height.saturating_sub(1),
             width: rect.width.saturating_sub(2),
             height: 1,
         };
 
-        let mut hints = vec![Span::raw("q: quit").fg(Color::LightBlue).bold()];
-        hints.extend(self.save.hint());
+        let mut controls = Line::default();
+        let editing = self.editing();
+        if editing || !HELP.append(&mut controls, hint_area.width) {
+            F1_HELP.append(&mut controls, hint_area.width);
+        }
+        QUIT.hint_if(!editing && !self.save.open && self.help.is_none())
+            .append(&mut controls, hint_area.width);
+        let remaining = hint_area.width.saturating_sub(controls.width() as u16);
+        let mut hints = controls.spans;
+        hints.extend(
+            self.save
+                .hint(remaining, self.help.is_none() && !self.modal.opened()),
+        );
         let history = &self.log_viewer.history;
         if let Some(error) = &history.error {
             hints.push(Span::raw(format!("  {error}")).fg(Color::LightRed));
@@ -423,7 +483,13 @@ impl UIComponent for App {
                     .fg(Color::Yellow),
             );
         }
-        let hint = Paragraph::new(Line::from(hints)).alignment(Alignment::Left);
+        let hints = Line::from(hints);
+        let mut block = Block::bordered().border_set(border::EMPTY);
+        if hints.width() + info.width() < usize::from(hint_area.width) {
+            block = block.title_bottom(info.right_aligned());
+        }
+        frame.render_widget(block, rect);
+        let hint = Paragraph::new(hints).alignment(Alignment::Left);
 
         frame.render_widget(hint, hint_area);
 
@@ -432,17 +498,56 @@ impl UIComponent for App {
         self.log_viewer.render(frame, left_column);
         self.json_navigator.render(frame, right_column);
 
-        if self.objects.holds_focus() {
+        let objects_layout = || {
             let width = rect.width.saturating_mul(88) / 100;
-            let objects_layout = center(
+            center(
                 rect,
                 Constraint::Length(width.min(176)),
                 Constraint::Percentage(80),
-            );
-            self.objects.render(frame, objects_layout);
+            )
+        };
+        if let Some(help) = &mut self.help {
+            let anchor = if self.modal.opened() {
+                modal_layout
+            } else if self.save.open {
+                save::Save::area(rect)
+            } else {
+                objects_layout()
+            };
+            let popup = Help::layout(rect, anchor);
+            // Preview the selected view without sending keys or transferring focus.
+            let target = match help.group() {
+                Group::Log | Group::Activity => Some(LogViewer::layout(left_column)[0]),
+                Group::Json => Some(JsonNavigator::layout(right_column)[0]),
+                Group::Viewer | Group::Observer | Group::Search | Group::Exclusions => {
+                    let area = objects_layout();
+                    self.objects.preview(frame, area, help.group());
+                    Some(area)
+                }
+                Group::Save => {
+                    let mut area = save::Save::area(rect);
+                    if !self.save.open {
+                        area.y = area.y.min(popup.y.saturating_sub(2).max(rect.y));
+                    }
+                    self.save.render(frame, area);
+                    Some(area)
+                }
+                Group::Choices => {
+                    self.modal.render(frame, modal_layout);
+                    Some(modal_layout)
+                }
+                Group::Global => None,
+            };
+            help.render(frame, popup, target);
+            return;
+        }
+        if self.objects.holds_focus() {
+            self.objects.render(frame, objects_layout());
         }
         // Server choices take precedence over browsing.
-        self.save.render(frame, rect);
+        if self.save.open {
+            self.save.render(frame, save::Save::area(rect));
+        }
         self.modal.render(frame, modal_layout);
     }
 }

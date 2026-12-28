@@ -8,7 +8,8 @@ use ratatui::widgets::{
 use std::time::Duration;
 
 use super::{Objects, Pane};
-use crate::plugins::tui::components::filter_hint;
+use crate::plugins::tui::components::help::Group;
+use crate::plugins::tui::components::shortcuts::hints;
 use crate::plugins::tui::layout::{Values, split_horizontal, split_vertical};
 use crate::plugins::tui::theme::{
     ALT_ROW_BG, DIVIDER, EXCLUDED_FG, FOCUS_BG, HEADER_BG, HEADER_FG, MATCH_BG, MUTED, PANEL_BG,
@@ -22,27 +23,6 @@ fn tab(label: &'static str, active: bool) -> Span<'static> {
     } else {
         Span::raw(label).fg(HEADER_FG).bg(HEADER_BG)
     }
-}
-
-fn instructions(keys: &[(&str, &str)], width: u16) -> Line<'static> {
-    let mut line = Line::default();
-    for &(key, action) in keys {
-        if action.is_empty() {
-            continue;
-        }
-        let part = Line::from(vec![
-            Span::raw(format!(" {key} "))
-                .fg(HEADER_FG)
-                .bg(HEADER_BG)
-                .bold(),
-            Span::raw(format!(" {action}  ")).fg(HEADER_FG),
-        ]);
-        if line.width() + part.width() > width as usize {
-            continue;
-        }
-        line.spans.extend(part.spans);
-    }
-    line.centered()
 }
 
 fn stripe(index: usize) -> Color {
@@ -100,9 +80,41 @@ fn field_path(path: &str, width: usize) -> String {
 
 impl UIComponent for Objects {
     fn render(&mut self, frame: &mut Frame, rect: Rect) {
-        if !self.opened {
-            return;
+        if self.opened {
+            self.render_group(frame, rect, self.group());
         }
+    }
+}
+
+impl Objects {
+    pub fn preview(&mut self, frame: &mut Frame, rect: Rect, group: Group) {
+        if matches!(group, Group::Viewer | Group::Search) {
+            self.refresh_if_due();
+        }
+        // Rendering a different tab can resize the scrollable panes. Keep the
+        // previous viewport for input arriving before the next normal frame.
+        let viewport = (
+            self.fields_area,
+            self.history_area,
+            self.page,
+            self.pane,
+            self.field_scroll,
+        );
+        let history = self.pins.get(self.current).map(|p| p.history_scroll);
+        self.render_group(frame, rect, group);
+        (
+            self.fields_area,
+            self.history_area,
+            self.page,
+            self.pane,
+            self.field_scroll,
+        ) = viewport;
+        if let Some(offset) = history {
+            self.pins[self.current].history_scroll = offset;
+        }
+    }
+
+    fn render_group(&mut self, frame: &mut Frame, rect: Rect, group: Group) {
         self.fields_area = Rect::default();
         self.history_area = Rect::default();
         frame.render_widget(Clear, rect);
@@ -128,22 +140,27 @@ impl UIComponent for Objects {
             }),
             Values::Lengths([1, 1 + gap, body_height, 1 + gap]),
         );
-        self.render_tabs(frame, tabs);
+        self.render_tabs(frame, tabs, group);
         let footer = Rect::new(footer.x, footer.y + gap, footer.width, 1);
-        if self.show_excluded {
-            self.render_excluded(frame, summary, body, footer);
-        } else if self.observing {
-            self.render_observer(frame, summary, body, footer);
+        let keys = if group == Group::Exclusions {
+            self.render_excluded(frame, summary, body);
+            hints(self.excluded_shortcuts(), footer.width)
+        } else if group == Group::Observer {
+            self.render_observer(frame, summary, body);
+            hints(self.observer_shortcuts(), footer.width)
         } else {
-            self.render_viewer(frame, summary, body, footer);
-        }
+            self.render_viewer(frame, summary, body, group == Group::Search);
+            if group == Group::Search {
+                hints(self.search_shortcuts(), footer.width)
+            } else {
+                hints(self.viewer_shortcuts(), footer.width)
+            }
+        };
+        frame.render_widget(keys, footer);
     }
-}
-
-impl Objects {
-    fn render_tabs(&self, frame: &mut Frame, area: Rect) {
+    fn render_tabs(&self, frame: &mut Frame, area: Rect, group: Group) {
         let short = area.width < 55;
-        let excluded = self.show_excluded;
+        let excluded = group == Group::Exclusions;
         let count = self.exclusions.len();
         let badge = if count > 0 {
             excluded_style(!excluded)
@@ -153,7 +170,7 @@ impl Objects {
         let tabs = Line::from(vec![
             tab(
                 if short { " Viewer " } else { " Object Viewer " },
-                !self.observing && !excluded,
+                matches!(group, Group::Viewer | Group::Search),
             ),
             Span::raw(" "),
             tab(
@@ -162,7 +179,7 @@ impl Objects {
                 } else {
                     " Object Observer "
                 },
-                self.observing && !excluded,
+                group == Group::Observer,
             ),
             Span::raw(format!(" {} ", self.pins.len()))
                 .fg(PANEL_BG)
@@ -180,7 +197,7 @@ impl Objects {
         frame.render_widget(Paragraph::new(tabs).centered().bg(ROW_BG), area);
     }
 
-    fn render_excluded(&mut self, frame: &mut Frame, summary: Rect, body: Rect, footer: Rect) {
+    fn render_excluded(&mut self, frame: &mut Frame, summary: Rect, body: Rect) {
         self.fields_area = body;
         self.page = body.height.saturating_sub(1) as usize;
         let total = self.exclusions.len();
@@ -203,7 +220,6 @@ impl Objects {
                 Paragraph::new(help.join("\n")).centered().fg(HEADER_FG),
                 body,
             );
-            frame.render_widget(instructions(&[("Esc", "Back")], footer.width), footer);
             return;
         }
         let start = self
@@ -263,29 +279,12 @@ impl Objects {
             start,
             total,
         );
-        frame.render_widget(
-            instructions(
-                &[
-                    ("Enter", "Restore"),
-                    ("Esc", "Back"),
-                    ("C", "Restore all"),
-                    ("↑↓", "Select"),
-                ],
-                footer.width,
-            ),
-            footer,
-        );
     }
 
-    fn render_viewer(&mut self, frame: &mut Frame, summary: Rect, body: Rect, footer: Rect) {
+    fn render_viewer(&mut self, frame: &mut Frame, summary: Rect, body: Rect, editing: bool) {
         self.fields_area = body;
         self.page = body.height.saturating_sub(1) as usize;
         let row = self.rows.get(self.selected);
-        let pin_action = match row {
-            Some(row) if self.pins.iter().any(|pin| pin.key == row.key()) => "Unpin",
-            Some(_) => "Pin",
-            None => "",
-        };
         let mut info = vec![
             Span::raw(format!(" ◆ {} pinned ", self.pins.len()))
                 .fg(PIN_FG)
@@ -294,17 +293,19 @@ impl Objects {
                 .fg(HEADER_FG)
                 .bold(),
         ];
-        let searching = self.searching || !self.search.is_empty();
+        let searching = editing || !self.search.is_empty();
         if searching {
             info.push(
                 Span::raw(format!(
                     "/{}{}   ",
                     self.search,
-                    if self.searching { "_" } else { "" }
+                    if editing { "_" } else { "" }
                 ))
                 .fg(MATCH_BG),
             );
-            info.push(Span::raw(format!("{} matches", self.rows.len())).fg(MUTED));
+            let count = self.rows.len();
+            let unit = if count == 1 { "match" } else { "matches" };
+            info.push(Span::raw(format!("{count} {unit}")).fg(MUTED));
         } else {
             let index = row.map_or(0, |_| self.selected + 1);
             info.push(Span::raw(format!("{index} / {}", self.rows.len())).fg(MUTED));
@@ -317,30 +318,6 @@ impl Objects {
             info.push(Span::styled(format!(" Filter 0x{id:08X} "), match_style()));
         }
         frame.render_widget(Paragraph::new(Line::from(info)), summary);
-        let active = row.is_some_and(|row| self.filter == Some(row.key()));
-        let reset = (self.filter.is_some() && !active) || searching || self.kind.is_some();
-        let keys: &[(&str, &str)] = if self.searching {
-            &[
-                ("Enter", "Apply"),
-                ("Esc", "Clear search"),
-                ("/", "Name or ID"),
-            ]
-        } else {
-            &[
-                ("Tab", "Observer"),
-                ("F", row.map_or("", |_| filter_hint(active))),
-                ("X", if row.is_some() { "Exclude" } else { "" }),
-                ("Shift+X", if row.is_some() { "Exclude type" } else { "" }),
-                ("Enter", if row.is_some() { "View" } else { "" }),
-                ("Space", pin_action),
-                ("C", if reset { "Reset filters" } else { "" }),
-                ("←→", "Type"),
-                ("/", "Find"),
-                ("Esc", "Close"),
-            ]
-        };
-        frame.render_widget(instructions(keys, footer.width), footer);
-
         let side = if body.width >= 70 { 23 } else { 0 };
         let [sidebar, table] = split_horizontal(body, Values::Lengths([side, body.width - side]));
         if side > 0 {
@@ -497,7 +474,7 @@ impl Objects {
         );
     }
 
-    fn render_observer(&mut self, frame: &mut Frame, summary: Rect, body: Rect, footer: Rect) {
+    fn render_observer(&mut self, frame: &mut Frame, summary: Rect, body: Rect) {
         let pin_count = self.pins.len();
         let Some(pin) = self.pins.get_mut(self.current) else {
             frame.render_widget(
@@ -508,10 +485,6 @@ impl Objects {
                 })
                 .centered(),
                 body,
-            );
-            frame.render_widget(
-                instructions(&[("Tab", "Viewer"), ("Esc", "Close")], footer.width),
-                footer,
             );
             return;
         };
@@ -525,43 +498,6 @@ impl Objects {
         }
         let fields_active = self.pane == Pane::State;
         let active = self.filter == Some(pin.key);
-        let keys = [
-            ("Tab", "Viewer"),
-            ("H", pin.history_hint()),
-            ("F", filter_hint(active)),
-            (
-                "Enter",
-                if fields_active {
-                    "Focus history"
-                } else {
-                    "Focus state"
-                },
-            ),
-            (
-                "↑↓",
-                if fields_active {
-                    "Scroll state"
-                } else {
-                    "Scroll history"
-                },
-            ),
-            ("Space", "Unpin"),
-            ("X", "Exclude"),
-            ("Shift+X", "Exclude type"),
-            ("←→", "Pins"),
-            (
-                "C",
-                if self.filter.is_some() && !active {
-                    "Reset filter"
-                } else {
-                    ""
-                },
-            ),
-            ("PgUp/Dn", "Page"),
-            ("Home", "Top"),
-            ("Esc", "Close"),
-        ];
-        frame.render_widget(instructions(&keys, footer.width), footer);
         let (label, id) = pin.key;
         let mut info = vec![
             Span::raw(format!(" ‹ {}/{} ›  ", self.current + 1, pin_count))

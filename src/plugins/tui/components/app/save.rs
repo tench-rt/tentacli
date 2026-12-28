@@ -8,6 +8,7 @@ use std::sync::Arc;
 use tokio::task::JoinHandle;
 
 use crate::plugins::recording::{Mode, Recorder, filename};
+use crate::plugins::tui::components::shortcuts::{SAVE, Shortcut, hints, shortcut};
 use crate::plugins::tui::layout::center;
 use crate::plugins::tui::theme::{
     EXCLUDED_FG, HEADER_BG, HEADER_FG, MUTED, PANEL_BG, PIN_FG, focus_style,
@@ -112,9 +113,26 @@ impl Save {
         }
     }
 
-    pub fn hint(&self) -> Vec<Span<'static>> {
+    pub fn editing(&self) -> bool {
+        self.open && !self.saved && self.task.is_none()
+    }
+
+    pub fn shortcuts(&self) -> Vec<Shortcut> {
+        if self.open && !self.editing() {
+            return vec![shortcut("Esc", "Close")];
+        }
+        vec![
+            shortcut("Enter", "Save"),
+            shortcut("Ctrl+U", "Clear").explain("Clear the file name"),
+            shortcut("Esc", "Cancel"),
+            shortcut("End/→", "Edit the suggested name").hint_if(false),
+            shortcut("Backspace", "Delete the selection or last character").hint_if(false),
+        ]
+    }
+
+    pub fn hint(&self, width: u16, show_key: bool) -> Vec<Span<'static>> {
         let Some(recorder) = &self.recorder else {
-            return if cfg!(feature = "replay") {
+            return if cfg!(feature = "replay") && width >= 17 {
                 vec![Span::raw("   Offline replay").fg(PIN_FG)]
             } else {
                 Vec::new()
@@ -131,28 +149,32 @@ impl Save {
                 Mode::Memory => "Memory only",
             }
         };
-        let mut line = vec![
-            Span::raw("   Ctrl+S ").fg(PIN_FG).bold(),
-            Span::raw(format!("Save session · {status} ")).fg(MUTED),
-        ];
+        let mut line = Line::default();
+        if show_key && !self.open {
+            SAVE.append(&mut line, width);
+        }
+        let status = Span::raw(format!(" {status} ")).fg(MUTED);
+        if line.width() + status.width() <= usize::from(width) {
+            line.spans.push(status);
+        }
         if let Some(error) = recorder.error() {
-            line.push(
+            line.spans.push(
                 Span::raw(format!(" Recording stopped · {error} "))
                     .fg(EXCLUDED_FG)
                     .bold(),
             );
         }
-        line
+        line.spans
     }
 
-    pub fn render(&self, frame: &mut Frame, rect: Rect) {
+    pub fn area(rect: Rect) -> Rect {
+        center(rect, Constraint::Length(76), Constraint::Length(11))
+    }
+
+    pub fn render(&self, frame: &mut Frame, area: Rect) {
         let Some(recorder) = &self.recorder else {
             return;
         };
-        if !self.open {
-            return;
-        }
-        let area = center(rect, Constraint::Length(76), Constraint::Length(11));
         let info = recorder.summary();
         let ms = info.elapsed_ms;
         let size = info.bytes as f64 / 1048576.;
@@ -173,7 +195,9 @@ impl Save {
         let width = (area.width as usize).saturating_sub(8);
         let skip = self.name.chars().count().saturating_sub(width);
         let text: String = self.name.chars().skip(skip).collect();
-        let field = if self.replace {
+        let field = if !self.open {
+            Span::raw("session.ten").fg(MUTED)
+        } else if self.replace {
             Span::styled(text, focus_style())
         } else {
             Span::raw(format!("{text}▏")).fg(HEADER_FG).bg(HEADER_BG)
@@ -189,16 +213,12 @@ impl Save {
         } else {
             Span::raw("Includes all recorded game packets, regardless of view filters.").fg(MUTED)
         };
-        let keys = if self.saved || self.task.is_some() {
-            " Esc Close "
-        } else {
-            " Enter Save   Ctrl+U Clear   Esc Cancel "
-        };
+        let keys = hints(self.shortcuts(), area.width.saturating_sub(2));
         let box_style = Block::bordered()
             .style(Style::new().bg(PANEL_BG).fg(PIN_FG))
             .padding(Padding::horizontal(2))
             .title(" Save session ")
-            .title_bottom(Line::from(keys).centered());
+            .title_bottom(keys);
         frame.render_widget(Clear, area);
         frame.render_widget(
             Paragraph::new(vec![

@@ -26,6 +26,31 @@ fn snapshot() -> Packet {
 }
 
 #[tokio::test]
+async fn help_shows_activity_controls_only_when_available() {
+    let mut app = app().await;
+    add(&mut app, "no-source", "TEST_PACKET", json!({})).await;
+    input(&mut app, KeyCode::F(1)).await;
+    let plain = draw(&mut app, 68, 20);
+    assert!(!plain.contains("Activity") && !plain.contains("Scroll HEX"));
+    input(&mut app, KeyCode::Esc).await;
+
+    add_packet(&mut app, OA, snapshot()).await;
+    input(&mut app, KeyCode::Char('?')).await;
+    assert!(draw(&mut app, 68, 20).contains("Switch to Activity"));
+    input(&mut app, KeyCode::Esc).await;
+    input(&mut app, KeyCode::Char('a')).await;
+    input(&mut app, KeyCode::Char('?')).await;
+    let events = draw(&mut app, 68, 20);
+    assert!(
+        events.contains("Switch to packets") && events.contains("Scroll HEX"),
+        "{events}"
+    );
+    input(&mut app, KeyCode::Char('a')).await;
+    input(&mut app, KeyCode::Esc).await;
+    assert!(app.log_viewer.in_activity());
+}
+
+#[tokio::test]
 async fn activity_tracks_two_events_in_one_packet_and_independent_selections() {
     let mut app = app().await;
     add_packet(&mut app, OA, snapshot()).await;

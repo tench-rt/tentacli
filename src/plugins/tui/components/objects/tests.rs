@@ -115,6 +115,83 @@ async fn viewer_keeps_selection_by_id_and_filters_types_and_names() {
 }
 
 #[tokio::test]
+async fn viewer_search_opens_the_first_match_on_enter() {
+    let mut objects = browser();
+    key(&mut objects, KeyCode::End).await;
+    for ch in "/keY".chars() {
+        key(&mut objects, KeyCode::Char(ch)).await;
+    }
+    let screen = draw(&mut objects, 120, 16);
+    assert!(
+        screen.contains("1 match ") && screen.contains("Enter  View"),
+        "{screen}"
+    );
+    assert_eq!(objects.rows[objects.selected].key(), ("game", 22));
+
+    // Broadening the query should select the new first match.
+    key(&mut objects, KeyCode::Backspace).await;
+    assert_eq!(objects.rows.len(), 2);
+    assert_eq!(objects.selected, 0);
+    key(&mut objects, KeyCode::Enter).await;
+    assert!(objects.observing && !objects.searching());
+    assert_eq!(objects.pins.len(), 1);
+    assert_eq!(objects.pins[objects.current].key, ("game", 11));
+    key(&mut objects, KeyCode::Tab).await;
+    assert_eq!(objects.search, "ke");
+    assert_eq!(objects.rows[objects.selected].key(), ("game", 11));
+}
+
+#[tokio::test]
+async fn viewer_search_opens_the_chosen_match_even_after_a_live_update() {
+    let mut objects = browser();
+    for ch in "/e".chars() {
+        key(&mut objects, KeyCode::Char(ch)).await;
+    }
+    key(&mut objects, KeyCode::Down).await;
+    assert!(objects.searching());
+    assert_eq!(objects.rows[objects.selected].key(), ("game", 22));
+    update(&objects, |world| {
+        world.insert(1, json!({"name":"Emerald"}));
+    });
+    objects.refresh();
+    key(&mut objects, KeyCode::Enter).await;
+    assert!(objects.observing && !objects.searching());
+    assert_eq!(objects.pins[objects.current].key, ("game", 22));
+}
+
+#[tokio::test]
+async fn viewer_search_retries_a_busy_snapshot_before_opening_a_match() {
+    let mut objects = browser();
+    let context = objects.context.clone();
+    let update = context.write().await;
+    for ch in "/22".chars() {
+        key(&mut objects, KeyCode::Char(ch)).await;
+    }
+    assert!(objects.selected().is_none());
+    drop(update);
+    // Enter can arrive before the next refresh tick.
+    key(&mut objects, KeyCode::Enter).await;
+    assert!(objects.observing && !objects.searching());
+    assert_eq!(objects.pins[objects.current].key, ("game", 22));
+}
+
+#[tokio::test]
+async fn viewer_search_stays_editable_when_there_are_no_matches() {
+    let mut objects = browser();
+    for ch in "/silvr".chars() {
+        key(&mut objects, KeyCode::Char(ch)).await;
+    }
+    key(&mut objects, KeyCode::Enter).await;
+    assert!(objects.searching() && !objects.observing);
+    assert!(objects.rows.is_empty() && objects.pins.is_empty());
+    assert!(!draw(&mut objects, 120, 16).contains("Enter  View"));
+    key(&mut objects, KeyCode::Backspace).await;
+    key(&mut objects, KeyCode::Enter).await;
+    assert!(objects.observing && !objects.searching());
+    assert_eq!(objects.pins[objects.current].key, ("game", 22));
+}
+
+#[tokio::test]
 async fn filters_borrow_manual_pins_and_replace_only_the_temporary_pin() {
     let mut objects = browser();
     key(&mut objects, KeyCode::Char(' ')).await;
@@ -160,7 +237,8 @@ async fn viewer_aligns_type_tabs_with_rows_and_resets_active_filters() {
     for ch in "/silver".chars() {
         key(&mut objects, KeyCode::Char(ch)).await;
     }
-    key(&mut objects, KeyCode::Enter).await;
+    key(&mut objects, KeyCode::Tab).await;
+    assert!(!objects.searching() && !objects.observing && objects.pins.is_empty());
     let filtered = draw(&mut objects, 141, 15);
     assert!(filtered.contains("Reset filters") && !filtered.contains("Keeper"));
     key(&mut objects, KeyCode::Char('C')).await;

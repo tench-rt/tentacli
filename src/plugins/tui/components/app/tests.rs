@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 
 #[cfg(feature = "oa")]
 mod activity;
+mod help;
 
 fn id_field() -> &'static str {
     if cfg!(feature = "uo") {
