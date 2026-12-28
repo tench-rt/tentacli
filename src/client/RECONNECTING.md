@@ -39,7 +39,7 @@ updates are applied before another connection is started.
 ## WotLK
 
 The WotLK plugin reauthenticates through `login` after a lost world connection.
-The optional `[reconnect]` section of [connection.toml](../plugins/wow/wotlk/connection.toml)
+The optional `[reconnect]` section of [connection.toml](../plugins/games/wow/wotlk/connection.toml)
 sets the limits for invalid proofs and accounts already online (three retries each),
 the database busy delay (60 s) and the initialization timeout (30 s).
 Time in the realm queue does not count toward the initialization timeout.

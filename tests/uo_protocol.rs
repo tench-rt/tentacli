@@ -7,9 +7,9 @@ use fixtures::hex;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
-use tentacli::client::Packet;
 use tentacli::client::PacketType::{self, Incoming, Outgoing};
-use tentacli::plugins::uo::{config::Config, opcodes::Opcode, protocol};
+use tentacli::client::{Activity, Packet, ProcessorPlugin};
+use tentacli::plugins::games::uo::{config::Config, game::Processors, opcodes::Opcode, protocol};
 
 // External registration lists, deliberately independent of the Rust registry.
 // ClassicUO PacketHandlers.Load and ServUO pub57 PacketHandlers.Initialize,
@@ -34,7 +34,7 @@ const SERVUO: &[u8] = &[
 ];
 
 fn config() -> Config {
-    toml::from_str(include_str!("../src/plugins/uo/connection.toml")).unwrap()
+    toml::from_str(include_str!("../src/plugins/games/uo/connection.toml")).unwrap()
 }
 
 fn variable(opcode: u8, body: &[u8]) -> Vec<u8> {
@@ -42,6 +42,261 @@ fn variable(opcode: u8, body: &[u8]) -> Vec<u8> {
     frame.extend(u16::try_from(body.len() + 3).unwrap().to_be_bytes());
     frame.extend(body);
     frame
+}
+
+fn activity(packet: &Packet) -> Vec<Activity> {
+    let events = Processors.activity_source().unwrap()(packet).events;
+    for event in &events {
+        let json: Value = serde_json::from_str(&packet.content.json).unwrap();
+        assert!(
+            json.pointer(&format!("/{}", event.path)).is_some(),
+            "{}",
+            event.path
+        );
+        assert!(packet.field_bits(&event.path).is_some(), "{}", event.path);
+    }
+    events
+}
+
+#[test]
+fn uo_activity_chat_emotes_and_party_messages_only_include_speech() -> anyhow::Result<()> {
+    let cfg = config();
+    let mut body = hex("00004941 00D9 00 0000 0003");
+    body.extend(b"Alder");
+    body.resize(41, 0);
+    body.extend(b"Woof!\0");
+    for (ty, kind) in [(0, "CHAT"), (2, "EMOTE"), (8, "CHAT"), (9, "CHAT")] {
+        body[6] = ty;
+        let packet = protocol::decode(&variable(0x1C, &body), Incoming, &cfg)?;
+        let event = &activity(&packet)[0];
+        assert_eq!(event.kind, kind);
+        assert!(event.text.contains("Alder · Woof!"));
+        assert_eq!(event.objects, [0x4941]);
+        assert_eq!(packet.field_bits(&event.path), Some(328..376));
+    }
+    for ty in [1, 6] {
+        body[6] = ty;
+        let packet = protocol::decode(&variable(0x1C, &body), Incoming, &cfg)?;
+        assert!(activity(&packet).is_empty());
+    }
+    body[6] = 10;
+    let packet = protocol::decode(&variable(0x1C, &body), Incoming, &cfg)?;
+    let words = &activity(&packet)[0];
+    assert_eq!(words.kind, "SPELL_WORDS");
+    assert_eq!(words.text, "Woof! · Alder");
+    body[6] = 0;
+    body[..4].fill(0xff);
+    assert!(activity(&protocol::decode(&variable(0x1C, &body), Incoming, &cfg)?).is_empty());
+    let packet = protocol::decode(
+        &variable(0xBF, &hex("0006 04 00004941 041F04400000")),
+        Incoming,
+        &cfg,
+    )?;
+    let event = &activity(&packet)[0];
+    assert_eq!(event.kind, "CHAT");
+    assert!(event.text.ends_with("Пр"));
+    assert_eq!(event.objects, [0x4941]);
+    let packet = protocol::decode(&variable(0x03, &hex("02 0000 0003 486900")), Outgoing, &cfg)?;
+    assert_eq!(activity(&packet)[0].kind, "EMOTE");
+    for (command, kind) in [(0x25, "CHAT"), (0x26, "EMOTE"), (0x27, "CHAT")] {
+        let mut channel = hex("0025 454E5500 0030 00410000 004800690000");
+        channel[1] = command;
+        let packet = protocol::decode(&variable(0xB2, &channel), Incoming, &cfg)?;
+        assert_eq!(activity(&packet)[0].kind, kind);
+        assert!(activity(&packet)[0].text.ends_with("A · Hi"));
+    }
+    for (command, kind) in [(0x61, "CHAT"), (0x65, "CHAT"), (0x7A, "EMOTE")] {
+        let mut channel = hex("454E5500 0061 00410000");
+        channel[5] = command;
+        let packet = protocol::decode(&variable(0xB3, &channel), Outgoing, &cfg)?;
+        assert_eq!(activity(&packet)[0].kind, kind);
+    }
+    for command in [0x41, 0x62, 0x63] {
+        let mut channel = hex("454E5500 0061 00410000");
+        channel[5] = command;
+        let packet = protocol::decode(&variable(0xB3, &channel), Outgoing, &cfg)?;
+        assert!(activity(&packet).is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn uo_activity_craft_and_eating_require_explicit_results() -> anyhow::Result<()> {
+    let cfg = config();
+    for (id, kind) in [(0x3Au16, "EAT_SOUND"), (0x2D6, "DRINK_SOUND"), (100, "")] {
+        let mut frame = hex("54 01 0000 0000 0101 0202 FFFF");
+        frame[2..4].copy_from_slice(&id.to_be_bytes());
+        let packet = protocol::decode(&frame, Incoming, &cfg)?;
+        let events = activity(&packet);
+        if kind.is_empty() {
+            assert!(events.is_empty());
+        } else {
+            assert_eq!(events[0].kind, kind);
+            assert!(events[0].objects.is_empty());
+            assert_eq!(events[0].text, "(257, 514, -1)");
+        }
+    }
+    for (id, kind) in [
+        (1044154u32, "CRAFT"),
+        (1044157, "CRAFT_FAIL"),
+        (500868, "EAT"),
+        (500867, ""),
+    ] {
+        let mut body = hex("FFFFFFFF FFFF 01 0000 0003");
+        body.extend(id.to_be_bytes());
+        body.resize(47, 0);
+        let packet = protocol::decode(&variable(0xC1, &body), Incoming, &cfg)?;
+        let events = activity(&packet);
+        if kind.is_empty() {
+            assert!(events.is_empty());
+        } else {
+            assert_eq!(events[0].kind, kind);
+            assert_eq!(packet.field_bits(&events[0].path), Some(88..120));
+        }
+    }
+    for (layout, kind) in [
+        ("{ xmfhtmlgump 0 0 10 10 1044001 0 0 }", "CRAFT_MENU"),
+        (
+            "{ xmfhtmlgump 0 0 10 10 1044001 0 0 }{ xmfhtmlgumpcolor 0 0 10 10 1044155 0 0 2 }",
+            "CRAFT",
+        ),
+        ("{ xmfhtmltok 0 0 10 10 0 0 2 1044043 @ @ }", "CRAFT_FAIL"),
+        ("{ button 0 0 10 10 0 0 1044155 }", "DIALOG"),
+    ] {
+        let mut body = vec![0; 16];
+        body.extend((layout.len() as u16).to_be_bytes());
+        body.extend(layout.as_bytes());
+        body.extend([0; 2]);
+        let packet = protocol::decode(&variable(0xB0, &body), Incoming, &cfg)?;
+        assert_eq!(activity(&packet)[0].kind, kind);
+    }
+    Ok(())
+}
+
+#[test]
+fn uo_activity_tracks_servuo_combat_damage_and_trade_fields() -> anyhow::Result<()> {
+    let cfg = config();
+    let frames: Vec<_> = fixtures::server_frames().collect();
+    for (class, kind, path, objects) in [
+        ("DamagePacket", "DAMAGE", "amount", vec![42]),
+        ("DamagePacketOld", "DAMAGE", "amount", vec![42]),
+        ("Swing", "SWING", "defender", vec![42]),
+        ("ChangeCombatant", "ATTACK_TARGET", "serial", vec![42]),
+        ("SetWarMode", "WAR_MODE", "enabled", vec![]),
+        ("DeathAnimation", "DEATH", "serial", vec![42, 0x4000_0003]),
+        ("BandageTimerPacket", "BANDAGE", "duration_seconds", vec![]),
+        ("DisplayBuyListHS", "VENDOR", "serial", vec![42]),
+        ("EndVendorBuy", "VENDOR_CLOSE", "vendor", vec![42]),
+        ("VendorBuyList", "BUY_LIST", "count", vec![]),
+        ("VendorSellList", "SELL_LIST", "vendor", vec![42]),
+        ("DisplayGump", "DIALOG", "gump", vec![]),
+        ("DisplayGumpPacked", "DIALOG", "gump", vec![]),
+        ("DisplayQuestionMenu", "MENU", "question", vec![]),
+    ] {
+        let frame = frames.iter().find(|f| f.class == class).unwrap();
+        let packet = protocol::decode(&frame.raw, Incoming, &cfg)?;
+        let events = activity(&packet);
+        assert_eq!(events.len(), 1, "{class}");
+        let event = &events[0];
+        assert_eq!((event.kind, event.path.as_str()), (kind, path), "{class}");
+        assert_eq!(event.objects, objects, "{class}");
+        if kind == "DAMAGE" {
+            let bits = packet.field_bits(path).unwrap();
+            assert_eq!(
+                bits,
+                if class == "DamagePacket" {
+                    32..48
+                } else {
+                    56..64
+                }
+            );
+            assert!(event.text.contains('9'));
+        }
+    }
+    let cleared = protocol::decode(&hex("AA00000000"), Incoming, &cfg)?;
+    assert_eq!(activity(&cleared)[0].kind, "ATTACK_STOP");
+    assert!(activity(&cleared)[0].objects.is_empty());
+    let menu = protocol::decode(&hex("BF000C001400020000002A00"), Incoming, &cfg)?;
+    let event = &activity(&menu)[0];
+    assert_eq!(event.kind, "CONTEXT_MENU");
+    assert_eq!(event.objects, [42]);
+    assert_eq!(menu.field_bits(&event.path), Some(32..64));
+    Ok(())
+}
+
+#[test]
+fn uo_activity_distinguishes_classicuo_requests_and_replies() -> anyhow::Result<()> {
+    let cfg = config();
+    for (method, kind, path) in [
+        ("DoubleClick", "INTERACT", "serial"),
+        ("AttackRequest", "ATTACK_REQUEST", "serial"),
+        ("ChangeWarMode", "WAR_REQUEST", "enabled"),
+        ("CastSpell", "CAST_REQUEST", "spell"),
+        ("CastSpellFromBook", "CAST_REQUEST", "arguments"),
+        ("GumpResponse", "DIALOG_REPLY", "button"),
+        ("MenuResponse", "MENU_CHOICE", "index"),
+        ("RequestPopupMenu", "MENU_REQUEST", "serial"),
+        ("PopupMenuSelection", "MENU_CHOICE", "index"),
+        ("BuyRequest", "BUY_REQUEST", "items/0/serial"),
+        ("SellRequest", "SELL_REQUEST", "items/0/serial"),
+    ] {
+        let frame = include_str!("fixtures/uo_classicuo.txt")
+            .lines()
+            .filter_map(|line| line.split_once(' '))
+            .find(|(name, _)| *name == method)
+            .unwrap()
+            .1;
+        let packet = protocol::decode(&hex(frame), Outgoing, &cfg)?;
+        let events = activity(&packet);
+        assert_eq!(events.len(), 1, "{method}");
+        assert_eq!(
+            (events[0].kind, events[0].path.as_str()),
+            (kind, path),
+            "{method}"
+        );
+    }
+    for frame in [
+        "0600000000",
+        "068000002A",
+        "06FFFFFFFF",
+        "3B00080000002A00",
+        "7301",
+    ] {
+        let packet = protocol::decode(&hex(frame), Outgoing, &cfg)?;
+        assert!(activity(&packet).is_empty(), "{frame}");
+    }
+    let click = protocol::decode(&hex("0640000003"), Outgoing, &cfg)?;
+    let event = &activity(&click)[0];
+    assert_eq!(event.kind, "USE_REQUEST");
+    assert_eq!(event.objects, [0x4000_0003]);
+    assert_eq!(event.object_types.as_ref(), ["Item"]);
+    assert_eq!(click.field_bits(&event.path), Some(0..32));
+    let use_item = protocol::decode(&hex("BF000D002C400000030000002A"), Outgoing, &cfg)?;
+    let event = &activity(&use_item)[0];
+    assert_eq!(event.objects, [0x4000_0003, 42]);
+    assert_eq!(use_item.field_bits(&event.path), Some(16..48));
+    Ok(())
+}
+
+#[test]
+fn uo_activity_keeps_each_order_line_scoped_to_its_item_and_vendor() -> anyhow::Result<()> {
+    let packet = protocol::request(
+        Opcode::VENDOR_BUY,
+        json!({
+            "vendor": 42, "flags": 2, "items": [
+                {"layer": 26, "serial": 0x4000_0001, "amount": 2},
+                {"layer": 26, "serial": 0x4000_0002, "amount": 5}
+            ]
+        }),
+        &config(),
+    )?;
+    let events = activity(&packet);
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].objects, [42, 0x4000_0001]);
+    assert_eq!(events[1].objects, [42, 0x4000_0002]);
+    assert_eq!(packet.field_bits(&events[0].path), Some(48..80));
+    assert_eq!(packet.field_bits(&events[1].path), Some(104..136));
+    Ok(())
 }
 
 fn check_bits(packet: &Packet, json: &Value) {
@@ -831,4 +1086,49 @@ fn uo_rejects_bad_lengths_counts_and_compressed_blocks() {
     assert!(protocol::decode(&gump, Incoming, &cfg).is_err());
     let bad_text = json!({"mode":1,"serial":42,"command":1,"text":"abc","text_length":5});
     assert!(protocol::encode(Opcode::CHARACTER_PROFILE, bad_text, &cfg).is_err());
+}
+
+#[test]
+fn uo_activity_names_spells_in_books_macros_targets_and_spoken_words() -> anyhow::Result<()> {
+    let cfg = config();
+    for (frame, name, id) in [
+        ("BF0009001C00020007", "Reactive Armor", 7),
+        ("120009273720343200", "Reactive Armor", 7),
+        ("12000756343000", "Summon Creature", 40),
+        ("BF000B002D006500004941", "Animate Dead", 101),
+    ] {
+        let bytes = hex(frame);
+        let packet = protocol::decode(&bytes, Outgoing, &cfg)?;
+        let data: Value = serde_json::from_str(&packet.content.json)?;
+        assert_eq!(data["spell"], id);
+        assert_eq!(data["spell_name"], name);
+        assert_eq!(packet.field_bits("spell_name"), packet.field_bits("spell"));
+        let ev = &activity(&packet)[0];
+        assert_eq!(ev.kind, "CAST_REQUEST");
+        assert!(ev.text.starts_with(&format!("{name} #{id}")));
+        assert_eq!(protocol::encode(bytes[0], &data, &cfg)?, bytes);
+    }
+    let scroll = variable(0x12, b"/1073741826 42\0");
+    let packet = protocol::decode(&scroll, Outgoing, &cfg)?;
+    let data: Value = serde_json::from_str(&packet.content.json)?;
+    assert!(data.get("spell_name").is_none());
+    assert_eq!(activity(&packet)[0].objects, [0x40000002, 42]);
+    assert_eq!(protocol::encode(scroll[0], &data, &cfg)?, scroll);
+    let unknown = protocol::decode(&hex("BF0009001C0002FFFF"), Outgoing, &cfg)?;
+    assert_eq!(activity(&unknown)[0].text, "Spell #65535");
+
+    let mut body = hex("00004941 00D9 0A 0000 0003");
+    body.extend(b"Alder");
+    body.resize(41, 0);
+    body.extend(b"in POR ylem\0");
+    let packet = protocol::decode(&variable(0x1C, &body), Incoming, &cfg)?;
+    let ev = &activity(&packet)[0];
+    assert_eq!((ev.kind, ev.path.as_str()), ("SPELL_WORDS", "text"));
+    assert_eq!(ev.text, "Magic Arrow #5 · Alder");
+    assert_eq!(ev.objects, [0x4941]);
+    assert!(packet.field_bits("spell").is_none());
+    body[6] = 0;
+    let chat = protocol::decode(&variable(0x1C, &body), Incoming, &cfg)?;
+    assert_eq!(activity(&chat)[0].kind, "CHAT");
+    Ok(())
 }

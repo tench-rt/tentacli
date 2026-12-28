@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tentacli::client::prelude::*;
-use tentacli::plugins::uo::{config::Config, game, login, opcodes::Opcode, protocol};
+use tentacli::plugins::games::uo::{config::Config, game, login, opcodes::Opcode, protocol};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{RwLock, mpsc};
@@ -56,7 +56,7 @@ impl Session {
         let login = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let game = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut config: Config =
-            toml::from_str(include_str!("../src/plugins/uo/connection.toml")).unwrap();
+            toml::from_str(include_str!("../src/plugins/games/uo/connection.toml")).unwrap();
         config.connection.host = login.local_addr().unwrap().to_string();
         config.connection.account_name = "tester".into();
         config.connection.password = SECRET.into();
@@ -244,6 +244,11 @@ async fn uo_servuo_login_world_ping_reconnect_and_rejection() {
             .find(|p| p.metadata.packet_name == "LOGIN_CONFIRM")
             .unwrap();
         let json: serde_json::Value = serde_json::from_str(&confirm.content.json).unwrap();
+        let activity = game::Processors.activity_source().unwrap();
+        let entry = &activity(confirm).events[0];
+        assert_eq!(entry.kind, "ENTER_WORLD");
+        assert!(entry.text.contains("Scout"));
+        assert_eq!(confirm.field_bits(&entry.path), Some(0..32));
         assert_eq!(json["serial"], 42);
         assert_eq!(json["name"], "Scout");
         assert!(!confirm.metadata.offsets_info.contains_key("name"));
@@ -335,6 +340,7 @@ async fn uo_servuo_compressed_game_packets_match_the_inspector() {
             .skip_while(|p| !matches!(p.metadata.opcode, PacketOpcode::U8(Opcode::WEATHER)))
             .collect();
         assert_eq!(packets.len(), samples.len());
+        let activity = game::Processors.activity_source().unwrap();
         for (packet, sample) in packets.into_iter().zip(samples) {
             assert_eq!(
                 u8::try_from(&packet.metadata.opcode).unwrap(),
@@ -349,6 +355,14 @@ async fn uo_servuo_compressed_game_packets_match_the_inspector() {
                 sample.class
             );
             let json: serde_json::Value = serde_json::from_str(&packet.content.json).unwrap();
+            if matches!(
+                sample.class,
+                "DamagePacket" | "DamagePacketOld" | "DisplayBuyListHS"
+            ) {
+                let event = &activity(packet).events[0];
+                assert_eq!(event.objects, [42]);
+                assert!(packet.field_bits(&event.path).is_some());
+            }
             assert_eq!(
                 json.pointer(sample.path),
                 Some(&sample.expected),
@@ -361,7 +375,7 @@ async fn uo_servuo_compressed_game_packets_match_the_inspector() {
         assert_eq!(&version, b"\xBD\0\x0D7.0.115.0\0");
 
         let config: Config =
-            toml::from_str(include_str!("../src/plugins/uo/connection.toml")).unwrap();
+            toml::from_str(include_str!("../src/plugins/games/uo/connection.toml")).unwrap();
         let movement = protocol::request(
             Opcode::MOVE_REQUEST,
             serde_json::json!({
@@ -447,7 +461,28 @@ async fn uo_resolves_mobile_names_automatically_without_pings() {
         assert_eq!(packets[3]["serial_hex"], "0x000008DD");
         assert_eq!(packets[3]["object_type"], "Human");
         assert_eq!(packets[3]["body_name"], "Human Female");
-        assert_eq!(packets[4], packets[3]);
+        // A duplicate removal preserves the cached identity without reporting
+        // that the mobile left view twice.
+        let mut first_remove = packets[3].clone();
+        assert_eq!(
+            first_remove.as_object_mut().unwrap().remove("left_view"),
+            Some(true.into())
+        );
+        assert_eq!(packets[4], first_remove);
+        let source = game::Processors.activity_source().unwrap();
+        let transitions: Vec<_> = session
+            .packets
+            .iter()
+            .filter(|packet| {
+                matches!(
+                    packet.metadata.packet_name.as_str(),
+                    "MOBILE_MOVING" | "REMOVE_OBJECT"
+                )
+            })
+            .flat_map(|packet| source(packet).events)
+            .map(|event| event.kind)
+            .collect();
+        assert_eq!(transitions, ["APPEARED", "LEFT_VIEW"]);
         assert!(
             timeout(Duration::from_millis(350), world.read_u8())
                 .await
@@ -692,9 +727,9 @@ async fn uo_creation_is_opt_in_and_requires_an_empty_character_list() {
 #[cfg(all(feature = "recording", feature = "replay"))]
 #[tokio::test]
 async fn uo_replay_restores_the_selected_character_without_authentication() {
-    use tentacli::plugins::recording::{Recorder, Settings};
-    use tentacli::plugins::replay::{Input, Replay};
-    use tentacli::plugins::session::{BEGIN, INCOMING, decode_incoming, ten};
+    use tentacli::plugins::utils::recording::{Recorder, Settings};
+    use tentacli::plugins::utils::replay::{Input, Replay};
+    use tentacli::plugins::utils::session::{BEGIN, INCOMING, decode_incoming, ten};
 
     timeout(WAIT, async {
         let dir = tempfile::tempdir().unwrap();

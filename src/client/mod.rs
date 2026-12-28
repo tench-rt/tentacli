@@ -43,10 +43,10 @@ macro_rules! register_plugin {
 cfg_if! {
     if #[cfg(feature = "wow-wotlk")] {
         #[cfg(not(feature = "replay"))]
-        use crate::plugins::wow::wotlk::login;
+        use crate::plugins::games::wow::wotlk::login;
         #[cfg(not(feature = "replay"))]
-        use crate::plugins::wow::logger::Logger;
-        use crate::plugins::wow::wotlk::realm;
+        use crate::plugins::games::wow::logger::Logger;
+        use crate::plugins::games::wow::wotlk::realm;
 
         // network plugins
         #[cfg(not(feature = "replay"))]
@@ -64,7 +64,7 @@ cfg_if! {
 
 cfg_if! {
     if #[cfg(feature = "oa")] {
-        use crate::plugins::openarena;
+        use crate::plugins::games::openarena;
 
         register_plugin!(openarena::OpenArenaPlugin, dyn NetworkPlugin);
         register_plugin!(openarena::Processors, dyn ProcessorPlugin);
@@ -73,7 +73,7 @@ cfg_if! {
 
 cfg_if! {
     if #[cfg(feature = "uo")] {
-        use crate::plugins::uo;
+        use crate::plugins::games::uo;
 
         register_plugin!(uo::login::LoginPlugin, dyn NetworkPlugin);
         register_plugin!(uo::game::GamePlugin, dyn NetworkPlugin);
@@ -84,7 +84,7 @@ cfg_if! {
 
 cfg_if! {
     if #[cfg(feature = "replay")] {
-        use crate::plugins::replay::Replay;
+        use crate::plugins::utils::replay::Replay;
         register_plugin!(Replay, dyn CorePlugin);
     }
 }
@@ -92,11 +92,11 @@ cfg_if! {
 // core plugins
 cfg_if! {
     if #[cfg(feature = "tui")] {
-        use crate::plugins::tui::TUIPlugin;
+        use crate::plugins::ui::tui::TUIPlugin;
 
         register_plugin!(TUIPlugin, dyn CorePlugin);
     } else if #[cfg(feature = "dbg-ui")] {
-        use crate::plugins::dbg_ui::DbgUI;
+        use crate::plugins::ui::dbg_ui::DbgUI;
 
         register_plugin!(DbgUI, dyn CorePlugin);
     }
@@ -104,12 +104,12 @@ cfg_if! {
 
 cfg_if! {
     if #[cfg(feature = "websocket")] {
-        use crate::plugins::websocket::WebSocket;
+        use crate::plugins::utils::websocket::WebSocket;
         register_plugin!(WebSocket, dyn CorePlugin);
     }
 }
 
-register_plugin!(crate::plugins::core::Core, dyn CorePlugin);
+register_plugin!(crate::plugins::utils::core::Core, dyn CorePlugin);
 
 async fn labeled_task(label: ServerLabel, task: Task) -> (ServerLabel, anyhow::Result<()>) {
     (label, task.await.unwrap_or_else(|error| Err(error.into())))
@@ -160,7 +160,7 @@ impl Client {
 
         cfg_if! {
             if #[cfg(all(feature = "recording", not(feature = "replay")))] {
-                use crate::plugins::recording::{RecordTo, Recorder, Settings};
+                use crate::plugins::utils::recording::{RecordTo, Recorder, Settings};
                 let target = context.write().await.remove::<RecordTo>();
                 let (recorder, worker) = Recorder::start(Settings::load()?, target)?;
                 context.write().await.insert(recorder.clone());
@@ -178,10 +178,10 @@ impl Client {
         async_broadcast::Sender<OrderedOutput>,
         async_broadcast::Receiver<OrderedOutput>,
     ) {
-        // A live TUI can be drawing a world update while the next burst arrives.
-        // Packet batches and context notifications share this bounded queue.
+        // A UO login burst can queue over 1,000 packet and context notifications
+        // while the terminal is busy. Keep the queue bounded for stalled viewers.
         let capacity = if cfg!(all(feature = "tui", not(feature = "replay"))) {
-            256
+            2_048
         } else {
             100
         };
@@ -429,13 +429,21 @@ impl ConfigParser {
         toml::from_str(&cfg_string).with_context(|| "Failed to parse TOML")
     }
 
+    // Keep flat profiles first, including when a group directory is selected
+    // directly. An explicit src/plugins root can also contain all three groups.
+    fn plugin_config(root: &Path, relative_path: &Path) -> Option<PathBuf> {
+        ["", "games", "utils", "ui"]
+            .into_iter()
+            .map(|group| root.join(group).join(relative_path))
+            .find(|candidate| candidate.is_file())
+    }
+
     fn get_cfg_path(relative_path: &Path) -> anyhow::Result<PathBuf> {
         // Looking for configs with TENTACLI_CONFIG_DIR as the config dir
-        if let Some(root_dir) = env::var_os("TENTACLI_CONFIG_DIR") {
-            let candidate = PathBuf::from(root_dir).join(relative_path);
-            if candidate.is_file() {
-                return Ok(candidate);
-            }
+        if let Some(root_dir) = env::var_os("TENTACLI_CONFIG_DIR")
+            && let Some(candidate) = Self::plugin_config(Path::new(&root_dir), relative_path)
+        {
+            return Ok(candidate);
         }
 
         // Check the default per-user configuration directory provided by the OS:
@@ -462,14 +470,9 @@ impl ConfigParser {
             }
         }
 
-        // Development fallback: <CARGO_MANIFEST_DIR>/plugins/<path>
-        // This covers `cargo run`, when configs are stored in the project root
-        // under "plugins/". It uses the compile-time env var injected by Cargo.
-        let candidate = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("src/plugins")
-            .join(relative_path);
-
-        if candidate.is_file() {
+        // Bundled defaults for development builds.
+        let plugins = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/plugins");
+        if let Some(candidate) = Self::plugin_config(&plugins, relative_path) {
             return Ok(candidate);
         }
 
@@ -494,46 +497,20 @@ mod tests {
     #[cfg(all(feature = "tui", not(feature = "replay")))]
     #[test]
     fn live_output_absorbs_a_world_entry_burst_while_the_viewer_draws() {
-        // One second of WotLK world entry produced 213 notifications, including
-        // 104 in a single 20 ms burst. Simulate a viewer busy for the whole burst.
+        // A captured UO session had 611 incoming, 8 outgoing and 588 context
+        // notifications. Hold the receiver until the entire burst has arrived.
         let (tx, mut rx) = Client::output_channel();
-        let output = OrderedOutput::new("world", Arc::new(Vec::new()));
-        for i in 0..213 {
+        let output = OrderedOutput::new("uo-game", Arc::new(Vec::new()));
+        let count = 611 + 8 + 588;
+        for i in 0..count {
             let mut item = output.clone();
             item.timestamp_ms = i;
             assert!(matches!(tx.try_broadcast(item), Ok(None)));
         }
-        for i in 0..213 {
+        for i in 0..count {
             assert_eq!(rx.try_recv().unwrap().timestamp_ms, i);
         }
         assert!(rx.overflow());
-    }
-
-    struct EnvGuard {
-        key: &'static str,
-        old: Option<std::ffi::OsString>,
-    }
-
-    impl EnvGuard {
-        fn set(key: &'static str, value: &Path) -> Self {
-            let old = env::var_os(key);
-            unsafe {
-                env::set_var(key, value);
-            }
-            Self { key, old }
-        }
-    }
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            unsafe {
-                if let Some(ref v) = self.old {
-                    env::set_var(self.key, v);
-                } else {
-                    env::remove_var(self.key);
-                }
-            }
-        }
     }
 
     #[derive(Debug, serde::Deserialize, PartialEq)]
@@ -548,32 +525,47 @@ mod tests {
     }
 
     #[test]
-    fn parses_from_env_config_dir_with_sectioned_toml() {
-        let temp_dir = TempDir::new().expect("failed to create temp dir");
+    fn config_lookup_prefers_explicit_plugin_root_and_flat_overrides() -> anyhow::Result<()> {
+        // A separate process keeps the environment and working directory local
+        // to the lookup. Other tests may read profiles at the same time.
+        const CHILD: &str = "TENTACLI_CONFIG_TEST_CHILD";
+        let file = Path::new("wow/wotlk/connection.toml");
+        if env::var_os(CHILD).is_some() {
+            let config = ConfigParser::parse_from_file::<TestConfig, _>(file)?;
+            println!("loaded {}:{}", config.server.host, config.server.port);
+            return Ok(());
+        }
 
-        let config_path = temp_dir.path().join("test.toml");
-
-        let toml = r#"
-[server]
-host = "localhost"
-port = 8080
-"#;
-
-        fs::write(&config_path, toml).expect("failed to write test config");
-
-        let _guard = EnvGuard::set("TENTACLI_CONFIG_DIR", temp_dir.path());
-
-        let result: TestConfig = ConfigParser::parse_from_file("test.toml").expect("parse failed");
-
-        assert_eq!(
-            result,
-            TestConfig {
-                server: ServerConfig {
-                    host: "localhost".into(),
-                    port: 8080
-                }
-            }
-        );
+        let root = TempDir::new()?;
+        let write_profile = |dir: &str, host: &str| -> std::io::Result<()> {
+            let path = root.path().join(dir).join(file);
+            fs::create_dir_all(path.parent().unwrap())?;
+            fs::write(path, format!("[server]\nhost = '{host}'\nport = 8080\n"))
+        };
+        write_profile("profiles/tentacli", "user")?;
+        write_profile(".", "cwd")?;
+        for (dir, host) in [("src/plugins/games", "grouped"), ("src/plugins", "flat")] {
+            write_profile(dir, host)?;
+            let output = std::process::Command::new(env::current_exe()?)
+                .args([
+                    "--exact",
+                    "client::tests::config_lookup_prefers_explicit_plugin_root_and_flat_overrides",
+                    "--nocapture",
+                ])
+                .current_dir(root.path())
+                .env(CHILD, "1")
+                .env("TENTACLI_CONFIG_DIR", root.path().join("src/plugins"))
+                .env("XDG_CONFIG_HOME", root.path().join("profiles"))
+                .env("HOME", root.path())
+                .output()?;
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains(&format!("loaded {host}:8080")),
+                "expected {host}, got {stdout}{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        Ok(())
     }
 
     #[test]

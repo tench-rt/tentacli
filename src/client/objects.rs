@@ -55,8 +55,8 @@ impl ObjectSource {
         }
     }
 
-    #[cfg(feature = "tui")]
-    pub(crate) fn references(&self, value: &Value) -> Vec<u64> {
+    /// Distinct object IDs referenced by a decoded packet, including nested fields.
+    pub fn references(&self, value: &Value) -> Vec<u64> {
         let mut ids = Vec::new();
         self.visit(value, "", &mut |id| {
             ids.push(id);

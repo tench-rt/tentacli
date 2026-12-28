@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 use std::any::Any;
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::future::{Future, pending};
 use std::sync::Arc;
@@ -390,7 +391,7 @@ where
                     let mut context = context.write().await;
                     #[cfg(feature = "recording")]
                     if let Some(recorder) =
-                        context.get::<Arc<crate::plugins::recording::Recorder>>()
+                        context.get::<Arc<crate::plugins::utils::recording::Recorder>>()
                     {
                         recorder.disconnect(label);
                     }
@@ -487,8 +488,10 @@ where
                     ))
                     .await??;
                 #[cfg(feature = "recording")]
-                let mut capture =
-                    crate::plugins::recording::Capture::new(&*context.read().await, self.label());
+                let mut capture = crate::plugins::utils::recording::Capture::new(
+                    &*context.read().await,
+                    self.label(),
+                );
                 for mut builder in self.get_builders() {
                     let outputs = control.wait(builder.build(context.clone())).await??;
                     self.handle_outputs(outputs, &packets, &output, &mut control, &context)
@@ -596,7 +599,7 @@ where
             let recorder = context
                 .read()
                 .await
-                .get::<Arc<crate::plugins::recording::Recorder>>()
+                .get::<Arc<crate::plugins::utils::recording::Recorder>>()
                 .cloned();
             let write = async {
                 while let Some(batch) = packets.recv().await {
@@ -937,25 +940,47 @@ pub enum ActivityTransition {
 
 /// One observation in a decoded packet. The path uses the same keys as
 /// offsets_info. Object IDs are scoped to this event, even in a batch.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Activity {
     pub kind: &'static str,
     pub transition: ActivityTransition,
     pub text: String,
     pub path: String,
-    /// Optional labels and sibling fields to show in the compact event view.
+    /// Priority labels in Activity. The viewer also lists the remaining fields.
+    /// Paths are relative to the record unless they start at the packet root (/).
     pub details: &'static [(&'static str, &'static str)],
     pub objects: Vec<u64>,
+    /// An appearance can precede its name query reply. The original text is
+    /// still usable until this connection identifies the object.
+    pub awaiting_name: Option<u64>,
+    /// Show frequent updates in Object Observer and when filtering by object.
+    pub object_only: bool,
     /// Participant types at the time of this event, including unnamed items.
-    pub object_types: &'static [&'static str],
+    pub object_types: Cow<'static, [&'static str]>,
     /// A standalone observation that still applies when a participant is
     /// excluded. It must pass the same visibility rules as the full event.
     pub fallback: Option<Box<Activity>>,
 }
 
+impl Activity {
+    /// Keep a single occurrence when the source, caster or target coincide.
+    pub fn participant(&mut self, id: u64, kind: Option<&'static str>) {
+        if !self.objects.contains(&id) {
+            self.objects.push(id);
+        }
+        if let Some(kind) = kind
+            && !self.object_types.contains(&kind)
+        {
+            self.object_types.to_mut().push(kind);
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct PacketActivity {
     pub events: Vec<Activity>,
+    /// An object name learned from this packet, without an extra event row.
+    pub identified: Option<(u64, String)>,
     /// Optional category for a running traffic counter, e.g. snapshots.
     pub traffic: Option<&'static str>,
 }

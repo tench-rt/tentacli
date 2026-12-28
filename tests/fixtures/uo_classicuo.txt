@@ -1,6 +1,6 @@
 # ClassicUO 392ff001, OutgoingPackets.cs with in-memory NetClient.Send.
 # Method name without Send_, then the complete uncompressed packet in hex.
-# Account names, secrets and serials are test values. See src/plugins/uo/PROTOCOL.md.
+# Account names, secrets and serials are test values. See src/plugins/games/uo/PROTOCOL.md.
 ACKTalk 0300282000340003DB13143F452C580F5D442E5011DF755CE03E714F3134054E181E720F59ADF500
 Ping 7303
 DoubleClick 060000002A
