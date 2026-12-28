@@ -1,0 +1,24 @@
+name: Game plugins
+
+on:
+  pull_request:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        features:
+          - wow-wotlk,tui
+          - uo,tui
+          - oa,tui
+          - wow-wotlk,uo,oa,tui
+
+    steps:
+      - uses: actions/checkout@v6
+      - run: cargo test --no-default-features --features "${{ matrix.features }}"
