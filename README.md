@@ -8,6 +8,8 @@ Inspect decoded fields alongside packet bytes in [**WoW WotLK**](src/plugins/wow
 
 Press `F1` or `?` for keyboard shortcuts. In text fields, use `F1` so you can still type `?`. Click a tab or use `↑` and `↓` to switch groups. A matching border highlights the selected panel while the rest of the interface dims. Global shows app-wide shortcuts without changing the background. Use `Page Up` and `Page Down` to see more commands, then press `Esc` to return.
 
+Press `T` in Log Viewer or Activity, enter a local time such as `12:03:15`, then press `Enter` to select the first visible packet or event at or after that time. To [filter by time](src/plugins/recording/README.md#navigate-by-time), use `Tab` to add an end time. Press `Esc` in the log to clear the range.
+
 Press `O` to browse objects and `/` to search by name or ID. The first match is selected as you type. Use `↑` and `↓` to choose another match. Press `Enter` to pin and inspect it, `Tab` to keep the filtered list or `Esc` to clear the search.
 
 In the object list, use `Space` to pin an object and `Tab` to follow its changes. Use `X` to exclude an object, `Shift+X` for its type and `E` to restore exclusions. On a GUID, serial or entity ID, `F` filters the log and `Esc` clears it. In OpenArena, `A` switches between packets and match activity.

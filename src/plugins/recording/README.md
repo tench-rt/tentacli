@@ -33,6 +33,16 @@ Each game's `connection.toml` has a `[recording]` section. `start_at` includes t
 
 Login connections and known authentication packets are excluded even with custom settings. **Treat session files as private.** They can contain chat, player names and server data. TUI filters and object exclusions only affect the display.
 
+## Navigate by time
+
+Press `T` in Log Viewer or Activity during a live session or replay. Use the local time displayed in the log. You can enter a minute (`12:03`), a second (`12:03:15`) or a timestamp with milliseconds (`12:03:15.250`). For sessions spanning multiple days, prefix the time with a date, for example `2026-01-02 00:01:15`.
+
+- Enter **From** and press `Enter` to jump to the first visible packet or event at or after that time. The selection stays in place as new packets arrive. Use `End` to follow the latest entry again.
+- Press `Tab` to add **To** before pressing `Enter` to filter both views. The end includes the entire unit you typed. For example, `12:03:15` includes entries through `12:03:15.999`.
+- Press `Esc` inside the dialog to cancel. In the log, `Esc` clears the time range and retains the selected packet and any object filter.
+
+Time navigation uses the retained history. It does not change playback speed or the contents of the recording.
+
 ## Long sessions
 
 [recording.toml](recording.toml) controls storage. Defaults are 128 MiB of memory budget and 512 MiB per disk store. The TUI keeps recent pages in memory and loads older packets, including JSON and HEX, on demand. Object filters search the retained pages. The memory budget covers history and capture buffers. Decoding, live world state and other process allocations take additional space.

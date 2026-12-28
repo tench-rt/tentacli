@@ -24,6 +24,7 @@ use crate::plugins::tui::theme::{
 };
 use crate::plugins::tui::theme::{LIST_HIGHLIGHT_BG, LIST_HIGHLIGHT_FG};
 use crate::plugins::tui::traits::{Focusable, UIComponent};
+pub use history::TimeRange;
 use history::{History, Row, time};
 
 const STATS_BLOCK_HEIGHT: u16 = 3;
@@ -79,6 +80,19 @@ impl LogViewer {
 
     pub fn filter_target(&self) -> Option<(ServerLabel, u64)> {
         self.history.query.target
+    }
+
+    pub fn jump(&mut self, timestamp: i64) -> Result<Option<usize>, &'static str> {
+        self.history
+            .jump(self.activity.enabled as usize, timestamp, &self.activity)?;
+        Ok(self.selected())
+    }
+
+    pub fn set_range(&mut self, range: Option<TimeRange>) -> Option<usize> {
+        let mut query = self.history.query.clone();
+        query.range = range;
+        self.history.filter(query, &self.activity, false);
+        self.selected()
     }
 
     pub fn filter(&mut self, target: Option<(ServerLabel, u64)>) -> Option<usize> {
@@ -138,18 +152,21 @@ impl LogViewer {
                 shortcut("A", "Activity").explain("Switch to Activity")
             });
         }
-        if self.filter_target().is_some() {
+        if self.history.query.range.is_some() {
+            keys.push(shortcut("Esc", "Clear time").explain("Clear the time range"));
+        } else if self.filter_target().is_some() {
             keys.push(shortcut("Esc", "Clear filter"));
         }
         keys.extend([
             shortcut("↑↓", "Browse").explain("Previous or next entry"),
+            shortcut("T", "Time").explain("Jump to a time or filter by range"),
             shortcut("Home/End", "First/last").explain("First entry or follow latest"),
             INSPECT.hint_if(false),
         ]);
         if self.in_activity() {
             keys.push(shortcut("PgUp/Dn", "Scroll HEX"));
         }
-        if self.filter_target().is_none() {
+        if self.filter_target().is_none() && self.history.query.range.is_none() {
             keys.push(shortcut("Esc", "Resume auto-scroll").hint_if(false));
         }
         keys
@@ -219,7 +236,30 @@ impl UIComponent for LogViewer {
             (false, 1) => "packet",
             (false, _) => "packets",
         };
-        let mut title = if let Some((label, id)) = self.filter_target() {
+        let mut title = if let Some(range) = self.history.query.range {
+            let width = top.width.saturating_sub(2) as usize;
+            let target = self.filter_target().map(|(_, id)| format!(" 0x{id:08X} "));
+            let available = width.saturating_sub(target.as_ref().map_or(0, String::len));
+            let time = if available >= 29 {
+                format!(" {} ", range.label(false))
+            } else {
+                " TIME ".to_owned()
+            };
+            let mut line = Line::from(Span::raw(time).fg(PANEL_BG).bg(PIN_FG).bold());
+            if let Some(id) = target {
+                let badge = if id.len() + line.width() <= width {
+                    id
+                } else {
+                    " ID ".into()
+                };
+                line.push_span(Span::styled(badge, match_style()));
+            }
+            let summary = format!(" {count} {unit} ");
+            if line.width() + summary.len() <= width {
+                line.push_span(Span::raw(summary).fg(PIN_FG).bg(HEADER_BG));
+            }
+            line
+        } else if let Some((label, id)) = self.filter_target() {
             let details = if top.width > 47 {
                 format!(" · {} · {count} {unit} ", label)
             } else {
@@ -286,8 +326,14 @@ impl UIComponent for LogViewer {
                 );
             }
         }
-        if count == 0 && (self.filter_target().is_some() || activity) {
-            let text = if activity && !self.history.query.exclusions.is_empty() {
+        if count == 0
+            && (self.filter_target().is_some() || self.history.query.range.is_some() || activity)
+        {
+            let text = if self.history.query.range.is_some() && self.history.searching() {
+                Span::raw("Searching older pages…").fg(MUTED)
+            } else if self.history.query.range.is_some() {
+                Span::raw(format!("No matching {unit} in this time range")).fg(MUTED)
+            } else if activity && !self.history.query.exclusions.is_empty() {
                 Span::raw("No visible events · O then E to review exclusions").fg(EXCLUDED_FG)
             } else if self.filter_target().is_some() {
                 Span::raw(format!("No matching {unit} yet")).fg(MUTED)

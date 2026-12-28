@@ -72,6 +72,13 @@ impl ActivityLog {
         activity.events
     }
 
+    pub fn decoder(&self) -> Self {
+        Self {
+            sources: self.sources.clone(),
+            ..Self::default()
+        }
+    }
+
     pub fn restore(&self, label: ServerLabel, packet: &Packet) -> Vec<Activity> {
         self.sources
             .get(label)

@@ -774,6 +774,47 @@ async fn exclude_items_rebuilds_only_events_since_pin_and_keeps_unrelated_fire()
 }
 
 #[tokio::test]
+async fn time_range_keeps_activity_filters_and_jumps_to_the_first_matching_event() {
+    use crate::plugins::tui::components::log_viewer::TimeRange;
+    let mut app = app().await;
+    app.log_viewer.history.settings.memory_mib = 1;
+    for i in 0..100 {
+        let mut packet = snapshot();
+        packet.content.body.resize(12_000, i as u8);
+        app.ingest(OA, i, vec![OutputItem::Packet(packet)]).await;
+    }
+    input(&mut app, KeyCode::Char('a')).await;
+    app.log_viewer
+        .set_range(Some(TimeRange { start: 5, end: 15 }));
+    finish_search(&mut app).await;
+    assert_eq!(app.log_viewer.history.count(1), 22);
+    let selected = app.log_viewer.jump(7).unwrap();
+    app.show_selection(selected).await.unwrap();
+    assert_eq!(app.log_viewer.selected(), Some(7));
+    assert_eq!(
+        app.json_navigator.activity_path(),
+        Some("snapshot/entities/0/event")
+    );
+    let source = app.objects.source(OA).unwrap();
+    app.apply_filter(Some((OA, 1, source))).await.unwrap();
+    finish_search(&mut app).await;
+    assert_eq!(app.log_viewer.history.count(1), 11);
+    let selected = app.log_viewer.jump(11).unwrap();
+    app.show_selection(selected).await.unwrap();
+    assert_eq!(app.log_viewer.selected(), Some(11));
+    assert_eq!(
+        app.json_navigator.activity_path(),
+        Some("snapshot/entities/1/event")
+    );
+    input(&mut app, KeyCode::Esc).await;
+    finish_search(&mut app).await;
+    assert!(app.log_viewer.history.query.range.is_none());
+    assert_eq!(app.log_viewer.filter_target(), Some((OA, 1)));
+    assert_eq!(app.log_viewer.history.count(1), 100);
+    assert_eq!(app.log_viewer.selected(), Some(11));
+}
+
+#[tokio::test]
 async fn history_activity_loads_a_cold_event_and_its_original_packet() {
     let mut app = app().await;
     app.log_viewer.history.settings.memory_mib = 1;

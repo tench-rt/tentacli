@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 #[cfg(feature = "oa")]
 mod activity;
 mod help;
+mod time;
 
 fn id_field() -> &'static str {
     if cfg!(feature = "uo") {
@@ -576,7 +577,7 @@ async fn object_modal_preserves_json_focus_and_yields_to_server_choices() {
 async fn finish_search(app: &mut App) {
     tokio::time::timeout(Duration::from_secs(5), async {
         while app.log_viewer.history.searching() {
-            if app.log_viewer.poll() {
+            if app.poll_history() {
                 let key = app.log_viewer.selected();
                 app.show_selection(key).await.unwrap();
             }
