@@ -64,10 +64,11 @@
 //! ## Reference Implementations
 //!
 //! Real-world plugin implementations can be found in the repository:
-//! - WoW WotLK network plugin: `plugins/wow/wotlk/login`
-//! - Ultima Online Classic network plugins: `plugins/uo/login` and `plugins/uo/game`
-//! - Processor plugins: `plugins/wow/wotlk/login/*` and `plugins/wow/wotlk/realm/*`
-//! - Core plugins: `plugins/tui`, `plugins/dbg_ui`, `plugins/core`
+//! - WoW WotLK network plugin: `plugins/games/wow/wotlk/login`
+//! - Ultima Online Classic network plugins: `plugins/games/uo/login` and `plugins/games/uo/game`
+//! - Processor plugins: `plugins/games/wow/wotlk/login/*` and `plugins/games/wow/wotlk/realm/*`
+//! - UI plugins: `plugins/ui/tui`, `plugins/ui/dbg_ui`
+//! - Core utilities: `plugins/utils/core`
 //!
 //! These serve as full reference implementations for connection handling,
 //! packet framing, protocol logic, context usage, and UI integration.

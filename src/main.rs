@@ -5,13 +5,13 @@ async fn main() -> anyhow::Result<()> {
     let context = SharedContext::default();
     let mut args = std::env::args_os().skip(1).peekable();
     #[cfg(feature = "replay")]
-    let mut input = tentacli::plugins::replay::Input::default();
+    let mut input = tentacli::plugins::utils::replay::Input::default();
     while let Some(cmd) = args.next() {
         match cmd.to_str() {
             Some("doctor") => return Client::doctor(),
             #[cfg(all(feature = "recording", not(feature = "replay")))]
             Some("--record") => {
-                use tentacli::plugins::recording::RecordTo;
+                use tentacli::plugins::utils::recording::RecordTo;
                 let path = args
                     .next_if(|p| !p.to_string_lossy().starts_with('-'))
                     .map(Into::into);

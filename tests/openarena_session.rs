@@ -6,7 +6,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use tentacli::client::prelude::*;
-use tentacli::plugins::openarena::{OpenArenaPlugin, Processors, config::Config};
+use tentacli::plugins::games::openarena::{OpenArenaPlugin, Processors, config::Config};
 use tokio::sync::{RwLock, mpsc};
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
@@ -239,12 +239,14 @@ async fn openarena_udp_session_tracks_zero_slot_and_releases_it_on_shutdown() ->
     ];
 
     let server = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
-    let mut cfg: Config = toml::from_str(include_str!("../src/plugins/openarena/connection.toml"))?;
+    let mut cfg: Config = toml::from_str(include_str!(
+        "../src/plugins/games/openarena/connection.toml"
+    ))?;
     cfg.connection.host = server.local_addr()?.to_string();
     let guid = cfg.connection.guid.clone();
     #[cfg(feature = "recording")]
     let (recorder, worker, dir, mut client) = {
-        use tentacli::plugins::recording::{RecordTo, Recorder, Settings};
+        use tentacli::plugins::utils::recording::{RecordTo, Recorder, Settings};
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("arena.ten");
         let (recorder, worker) = Recorder::start(Settings::default(), Some(RecordTo(Some(path))))?;
@@ -321,7 +323,7 @@ async fn openarena_udp_session_tracks_zero_slot_and_releases_it_on_shutdown() ->
     assert_eq!(&final_packet[6..], DISCONNECT);
     #[cfg(feature = "recording")]
     {
-        use tentacli::plugins::session;
+        use tentacli::plugins::utils::session;
         recorder.finish(worker).await?;
         let path = dir.path().join("arena.ten");
         let mut file = session::ten::Reader::open(std::fs::File::open(&path)?)?;
@@ -433,7 +435,7 @@ async fn observe(client: &mut Client) -> Result<()> {
 
 #[cfg(all(feature = "recording", feature = "replay"))]
 async fn check_replay(path: std::path::PathBuf) -> Result<()> {
-    use tentacli::plugins::replay::{Input, Replay};
+    use tentacli::plugins::utils::replay::{Input, Replay};
     let (output, mut rx) = async_broadcast::broadcast(16);
     let cancel = CancellationToken::new();
     let mut ctx = CtxMap::new();

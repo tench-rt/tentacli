@@ -1,0 +1,109 @@
+use ratatui::style::{Color, Stylize};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::ListItem;
+use std::collections::{BTreeMap, VecDeque};
+use std::time::{Duration, Instant};
+
+use crate::client::{
+    Activity, ActivitySource, ActivityTransition, Packet, PacketActivity, PacketType, PluginLoader,
+    ProcessorPlugin, ServerLabel,
+};
+use crate::plugins::ui::tui::theme::{HEADER_FG, MUTED, PIN_FG, activity_color};
+
+pub fn item(time: &str, direction: PacketType, event: &Activity) -> ListItem<'static> {
+    let color = activity_color(event.transition);
+    let arrow = match direction {
+        PacketType::Incoming => Span::raw(" ↓ ").fg(PIN_FG),
+        PacketType::Outgoing => Span::raw(" ↑ ").fg(Color::LightBlue),
+    };
+    // The symbol remains distinct under the list selection style.
+    let symbol = match event.transition {
+        ActivityTransition::Appeared => "+",
+        ActivityTransition::LeftView => "−",
+        ActivityTransition::Destroyed => "×",
+        ActivityTransition::Other => " ",
+    };
+    ListItem::new(Line::from(vec![
+        Span::raw(time.to_owned()).fg(MUTED),
+        arrow,
+        Span::raw(format!("{symbol} {:<14} ", event.kind))
+            .fg(color)
+            .bold(),
+        Span::raw(event.text.clone()).fg(HEADER_FG),
+    ]))
+}
+
+#[derive(Default)]
+pub struct ActivityLog {
+    pub enabled: bool,
+    pub available: bool,
+    sources: BTreeMap<ServerLabel, ActivitySource>,
+    traffic: BTreeMap<&'static str, VecDeque<Instant>>,
+}
+
+impl ActivityLog {
+    pub fn new() -> Self {
+        let sources = inventory::iter::<PluginLoader<dyn ProcessorPlugin>>
+            .into_iter()
+            .filter_map(|loader| {
+                let plugin = (loader.load)();
+                Some((plugin.label(), plugin.activity_source()?))
+            })
+            .collect();
+        Self {
+            sources,
+            ..Self::default()
+        }
+    }
+
+    pub fn push(&mut self, label: ServerLabel, packet: &Packet) -> PacketActivity {
+        let Some(source) = self.sources.get(label) else {
+            return PacketActivity::default();
+        };
+        self.available = true;
+        let activity = source(packet);
+        if let Some(key) = activity.traffic {
+            let samples = self.traffic.entry(key).or_default();
+            let now = Instant::now();
+            prune(samples, now);
+            samples.push_back(now);
+        }
+
+        activity
+    }
+
+    pub fn decoder(&self) -> Self {
+        Self {
+            sources: self.sources.clone(),
+            ..Self::default()
+        }
+    }
+
+    pub fn restore(&self, label: ServerLabel, packet: &Packet) -> Vec<Activity> {
+        self.sources
+            .get(label)
+            .map(|src| src(packet).events)
+            .unwrap_or_default()
+    }
+
+    pub fn rates(&mut self) -> String {
+        let now = Instant::now();
+        self.traffic
+            .iter_mut()
+            .map(|(key, samples)| {
+                prune(samples, now);
+                format!("{} {key}/s", samples.len())
+            })
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
+}
+
+fn prune(samples: &mut VecDeque<Instant>, now: Instant) {
+    while samples
+        .front()
+        .is_some_and(|&time| now.duration_since(time) >= Duration::from_secs(1))
+    {
+        samples.pop_front();
+    }
+}

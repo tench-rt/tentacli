@@ -2,19 +2,23 @@
 
 Tentacli is a plugin-based framework for exploring network protocols. It connects directly to one or more servers as a client and shows only its own traffic.
 
-Inspect decoded fields alongside packet bytes in [**WoW WotLK**](src/plugins/wow/wotlk/PROTOCOL.md), [**Ultima Online Classic**](src/plugins/uo/PROTOCOL.md#connecting-to-a-shard) or [**OpenArena**](src/plugins/openarena/PROTOCOL.md). UO requires an unencrypted connection. OpenArena joins as a spectator.
+Inspect decoded fields alongside packet bytes in [**WoW WotLK**](src/plugins/games/wow/wotlk/PROTOCOL.md), [**Ultima Online Classic**](src/plugins/games/uo/PROTOCOL.md#connecting-to-a-shard) or [**OpenArena**](src/plugins/games/openarena/PROTOCOL.md). UO requires an unencrypted connection. OpenArena joins as a spectator.
 
 ![Filtering packets by GUID and tracking an NPC in Tentacli's Object Viewer and Object Observer](https://github.com/user-attachments/assets/75445232-e7ce-4ebf-b109-a9a29fc2fffe)
 
 Press `F1` or `?` for keyboard shortcuts. In text fields, use `F1` so you can still type `?`. Click a tab or use `↑` and `↓` to switch groups. A matching border highlights the selected panel while the rest of the interface dims. Global shows app-wide shortcuts without changing the background. Use `Page Up` and `Page Down` to see more commands, then press `Esc` to return.
 
-Press `T` in Log Viewer or Activity, enter a local time such as `12:03:15`, then press `Enter` to select the first visible packet or event at or after that time. To [filter by time](src/plugins/recording/README.md#navigate-by-time), use `Tab` to add an end time. Press `Esc` in the log to clear the range.
+Press `A` to switch between packets and **Activity**. Follow combat, chat, emotes, crafting, item use and nearby players in [WoW](src/plugins/games/wow/wotlk/PROTOCOL.md#activity) and [UO](src/plugins/games/uo/PROTOCOL.md#activity), or [watch an OpenArena match](src/plugins/games/openarena/PROTOCOL.md#watching-a-match). Known spell names appear beside their IDs and in the details pane. Press `→` to inspect the source packet and `Esc` to return. Events with a decoded field highlight its bytes in HEX.
+
+In Activity, the middle pane shows the selected event first, followed by the remaining decoded fields. Use `Shift+PgUp/PgDn` to page through details and `PgUp/PgDn` to scroll HEX independently. When filtering or excluding objects, press `→` to inspect the full original packet.
+
+Press `T` in Log Viewer or Activity, enter a local time such as `12:03:15`, then press `Enter` to select the first visible packet or event at or after that time. To [filter by time](src/plugins/utils/recording/README.md#navigate-by-time), use `Tab` to add an end time. Press `Esc` in the log to clear the range.
 
 Press `O` to browse objects and `/` to search by name or ID. The first match is selected as you type. Use `↑` and `↓` to choose another match. Press `Enter` to pin and inspect it, `Tab` to keep the filtered list or `Esc` to clear the search.
 
-In the object list, use `Space` to pin an object and `Tab` to follow its changes. Use `X` to exclude an object, `Shift+X` for its type and `E` to restore exclusions. On a GUID, serial or entity ID, `F` filters the log and `Esc` clears it. In OpenArena, `A` switches between packets and match activity.
+In the object list, use `Space` to pin an object and `Tab` to follow its changes. In Object Observer, `H` switches between events and raw property changes. Use `X` to exclude an object, `Shift+X` for its type and `E` to restore exclusions. On a GUID, serial or entity ID, `F` filters both views and `Esc` clears the filter. In WoW and UO, movement appears in the pinned object's events and in Activity while filtering by that object.
 
-Press `Ctrl+S` to [save a session and replay it offline](src/plugins/recording/README.md) with the original packet timing.
+Press `Ctrl+S` to [save a session and replay it offline](src/plugins/utils/recording/README.md) with the original packet timing.
 
 On top of Tentacli, you can build automated clients that share a common context.  
 The context (`anymap2`) is shared across all plugins and connections, used to store protocol state and processing logic, and is available for both read and write access at runtime (`Arc<RwLock<CtxMap>>`).
@@ -46,6 +50,8 @@ The result is a framework capable of hosting multiple independent TCP/UDP connec
 ## How Tentacli Is Structured
 
 The core coordinates three types of plugins and [automatically reconnects](src/client/RECONNECTING.md) after temporary network failures. Each network plugin can customize its retry policy.
+
+Built-in plugins live in [games](src/plugins/games), [ui](src/plugins/ui) and [utils](src/plugins/utils). Existing Rust imports still work. You can point `TENTACLI_CONFIG_DIR` at `src/plugins` or keep using a profile with paths such as `wow/wotlk/connection.toml`. A file directly under the selected profile takes precedence over a grouped copy.
 
 ---
 
@@ -80,6 +86,8 @@ It does not participate in the connection itself. Instead, it provides:
 - logic for reading from and modifying the shared context
 
 Processor plugins attach to a network plugin by matching its `ServerLabel` and are inserted into the shared packet processing pipeline.
+
+Implement `ProcessorPlugin::activity_source` to show events in Activity. Use `Activity::participant` to add IDs and types from the packet. For a fixed list of types, set `object_types` to `Cow::Borrowed(&["Player"])`. Set `path` to the field in JSON and `offsets_info`, or leave it empty for an opaque packet. Set `object_only` to `true` for frequent updates that belong in Object Observer and the filtered log. Use `Activity::awaiting_name` and `PacketActivity::identified` to attach a later name reply to an appearance on the same connection.
 
 ---
 

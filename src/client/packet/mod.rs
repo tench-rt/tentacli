@@ -408,6 +408,12 @@ pub trait Processor: Send + Sync {
         Ok(())
     }
 
+    /// Inspect a recorded client packet without running incoming handlers or
+    /// issuing requests. Some logs contain only the body, others include JSON.
+    fn inspect_outgoing(&self, _packet: &mut Packet, _context: &CtxMap) -> anyhow::Result<()> {
+        Ok(())
+    }
+
     fn get_handlers(
         &mut self,
         opcode: &PacketOpcode,
