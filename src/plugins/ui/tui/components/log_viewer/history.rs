@@ -512,6 +512,7 @@ impl History {
             feature = "cs16",
             feature = "mindustry",
             feature = "terraria",
+            feature = "tes3mp",
             feature = "windward",
             feature = "wow-wotlk",
             feature = "uo",

@@ -22,9 +22,10 @@ On each connection, the first matching incoming packet opens a new stream and be
 | [Barony](../../games/barony/connection.toml) | `barony` | First incoming packet |
 | [Mindustry](../../games/mindustry/connection.toml) | `mindustry` | `STREAM_BEGIN` |
 | [Terraria](../../games/terraria/connection.toml) | `terraria` | `PLAYER_INFO` |
+| [Morrowind](../../games/tes3mp/connection.toml) | `tes3mp` | First incoming packet |
 | [Windward](../../games/windward/connection.toml) | `windward` | `RESPONSE_ID` |
 
-In the game's `connection.toml`, use `[recording]` to override the defaults. Add the section for Barony if needed.
+In the game's `connection.toml`, use `[recording]` to override the defaults. Add the section for Barony or TES3MP if needed.
 
 - `start_at` sets the first packet to save. CS 1.6 and OpenArena save the whole packet containing the start command.
 - `exclude` skips exact packet names. You cannot exclude the start packet. Skipping a base snapshot can make later updates impossible to decode.

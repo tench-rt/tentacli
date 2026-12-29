@@ -86,6 +86,7 @@ cs16 = ["dep:bzip2", "dep:crc32fast", "dep:libloading", "dep:md-5", "rand"] # Co
 mindustry = ["flate2", "dep:crc32fast", "dep:lz4_flex", "dep:cesu8", "rand"] # Mindustry
 oa = ["rand", "dep:md4", "dep:zip", "flate2"] # OpenArena
 terraria = ["flate2", "dep:half"] # Terraria PC
+tes3mp = ["dep:crc32fast", "rand"] # Morrowind multiplayer, TES3MP 0.8.1
 uo = ["flate2", "dep:crc32fast", "dep:tempfile"] # Ultima Online
 windward = [] # Windward (TNet 12)
 wow-wotlk = ["bitflags", "flate2", "sha-1", "hmac-sha", "rand", "num-bigint"] # World of Warcraft: Wrath of the Lich King

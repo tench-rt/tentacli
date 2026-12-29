@@ -39,6 +39,20 @@ use crate::plugins::games::openarena as game;
     ))
 ))]
 use crate::plugins::games::terraria as game;
+#[cfg(all(
+    feature = "tes3mp",
+    not(any(
+        feature = "uo",
+        feature = "wow-wotlk",
+        feature = "oa",
+        feature = "barony",
+        feature = "mindustry",
+        feature = "terraria",
+        feature = "cs16",
+        feature = "windward"
+    ))
+))]
+use crate::plugins::games::tes3mp as game;
 #[cfg(feature = "uo")]
 use crate::plugins::games::uo::game;
 #[cfg(all(
@@ -78,6 +92,8 @@ mod settings;
 mod mindustry;
 #[cfg(feature = "terraria")]
 mod terraria;
+#[cfg(feature = "tes3mp")]
+mod tes3mp;
 mod time;
 #[cfg(feature = "windward")]
 mod windward;
@@ -93,6 +109,7 @@ fn id_field() -> &'static str {
         feature = "mindustry",
         feature = "terraria",
         feature = "cs16",
+        feature = "tes3mp",
         feature = "windward"
     )) && !cfg!(feature = "barony")
     {
