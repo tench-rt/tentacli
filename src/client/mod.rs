@@ -110,6 +110,15 @@ cfg_if! {
 }
 
 cfg_if! {
+    if #[cfg(feature = "windward")] {
+        use crate::plugins::games::windward;
+
+        register_plugin!(windward::WindwardPlugin, dyn NetworkPlugin);
+        register_plugin!(windward::Processors, dyn ProcessorPlugin);
+    }
+}
+
+cfg_if! {
     if #[cfg(feature = "replay")] {
         use crate::plugins::utils::replay::Replay;
         register_plugin!(Replay, dyn CorePlugin);
@@ -347,6 +356,7 @@ impl Client {
         println!("  - oa         : {}", cfg!(feature = "oa"));
         println!("  - terraria   : {}", cfg!(feature = "terraria"));
         println!("  - uo         : {}", cfg!(feature = "uo"));
+        println!("  - windward   : {}", cfg!(feature = "windward"));
         println!("  - wow-wotlk  : {}", cfg!(feature = "wow-wotlk"));
         println!("  - recording  : {}", cfg!(feature = "recording"));
         println!("  - replay     : {}", cfg!(feature = "replay"));

@@ -24,6 +24,7 @@ mod save;
         feature = "barony",
         feature = "mindustry",
         feature = "terraria",
+        feature = "windward",
         feature = "uo",
         feature = "wow-wotlk",
         feature = "oa"
@@ -355,6 +356,7 @@ impl App {
             feature = "barony",
             feature = "mindustry",
             feature = "terraria",
+            feature = "windward",
             feature = "uo",
             feature = "oa",
             feature = "wow-wotlk"

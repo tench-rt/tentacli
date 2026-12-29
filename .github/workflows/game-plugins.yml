@@ -19,7 +19,8 @@ jobs:
           - oa,tui
           - mindustry,tui,replay
           - terraria,tui,replay
-          - wow-wotlk,uo,oa,barony,mindustry,terraria,tui
+          - windward,tui,replay
+          - wow-wotlk,uo,oa,barony,mindustry,terraria,windward,tui
 
     steps:
       - uses: actions/checkout@v6

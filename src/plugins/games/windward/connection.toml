@@ -1,0 +1,12 @@
+[connection]
+# Original Windward, direct TCP. The observer occupies one player slot.
+host = "127.0.0.1:5127"
+name = "Tentacli"
+# Choose an existing zone at login, or set its numeric channel ID here.
+# 10000 stays on the world map. Empty zones offer saved state only.
+# zone = 10000
+
+[recording]
+# Keep the server-assigned player ID and the selected zone's initial state.
+start_at = "RESPONSE_ID"
+exclude = []

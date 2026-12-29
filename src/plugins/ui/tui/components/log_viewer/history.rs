@@ -457,6 +457,7 @@ impl History {
             feature = "barony",
             feature = "mindustry",
             feature = "terraria",
+            feature = "windward",
             feature = "wow-wotlk",
             feature = "uo",
             feature = "oa"
