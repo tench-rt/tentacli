@@ -277,9 +277,9 @@ impl Player {
                 }
             }
         } else {
-            let ctx = self.context.read().await;
+            let mut ctx = self.context.write().await;
             for processor in &stream.processors {
-                if let Err(error) = processor.inspect_outgoing(&mut packet, &ctx) {
+                if let Err(error) = processor.replay_outgoing(&mut packet, &mut ctx) {
                     visible.push(HandlerOutput::Messages(vec![Message {
                         msg_type: MsgType::Error,
                         text: format!("{}: {error}", packet.metadata.packet_name),

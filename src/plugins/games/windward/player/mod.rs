@@ -15,6 +15,16 @@ use crate::plugins::games::windward::opcodes::Opcode;
 pub(super) struct PlayerProcessor;
 
 impl Processor for PlayerProcessor {
+    fn replay_outgoing(&self, packet: &mut Packet, ctx: &mut CtxMap) -> anyhow::Result<()> {
+        if matches!(
+            packet.metadata.opcode,
+            PacketOpcode::U8(Opcode::SYNC_PLAYER_DATA)
+        ) {
+            sync::restore(packet, ctx)?;
+        }
+        Ok(())
+    }
+
     fn get_handlers(
         &mut self,
         opcode: &PacketOpcode,

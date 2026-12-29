@@ -12,7 +12,7 @@ fn confirmation(request: &[u8], uid: u32) -> Vec<u8> {
     wire::frame(Opcode::RESPONSE_CREATE, &body)
 }
 
-async fn play(socket: &mut TcpStream, host: i32) -> Result<()> {
+async fn waiting_for_spawn(socket: &mut TcpStream, host: i32) -> Result<()> {
     use opcodes::Method;
     use wire::*;
     handshake(socket, false).await?;
@@ -51,6 +51,12 @@ async fn play(socket: &mut TcpStream, host: i32) -> Result<()> {
     socket.write_all(&avatar_reply).await?;
     let waiting = read(socket, Opcode::FORWARD_TO_OTHERS_SAVED).await?;
     assert_eq!(waiting, &ready(0xa2b3c4, true)[5..]);
+    Ok(())
+}
+
+async fn play(socket: &mut TcpStream, host: i32) -> Result<()> {
+    use wire::*;
+    waiting_for_spawn(socket, host).await?;
     let (pos, yaw) = if host == 2 {
         // A size-three dock faces west. Its spawn child is 7 units out.
         ([-16f32, 0., 18.], 180f32)
@@ -106,6 +112,72 @@ async fn windward_player_uses_the_local_dock_or_one_directed_host_grant() -> Res
         let seen = client.stop().await?;
         check_player_recording(&seen, &path, 1).await?;
     }
+    Ok(())
+}
+
+// TUI playback retains the last frame for Object Observer after disconnect.
+#[cfg(feature = "tui")]
+#[tokio::test]
+async fn windward_replay_restores_spectator_after_host_transfer() -> Result<()> {
+    use wire::*;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("host-transfer.ten");
+    let mut client = Observer::connect(
+        listener.local_addr()?.port(),
+        Some(1075),
+        &path,
+        Mode::Player,
+    )?;
+    let (mut socket, _) = timeout(Duration::from_secs(6), listener.accept()).await??;
+    timeout(Duration::from_secs(8), waiting_for_spawn(&mut socket, 1)).await??;
+    client.enter_zone(1075).await?;
+    client.until(Opcode::RESPONSE_CREATE).await?;
+    let source = Processors.object_source().unwrap();
+    let captain = |ctx: &CtxMap| {
+        let player = (source.list)(ctx)
+            .into_iter()
+            .find(|row| row.kind == "Player" && row.name == "Tentacli")
+            .unwrap();
+        (source.inspect)(ctx, player.id).unwrap()
+    };
+    assert_eq!(captain(&*client.ctx.read().await)["observer"], false);
+
+    // The only dock changes hands before the former host leaves. WWServer
+    // forwards our replacement profile to peers only, with no local echo.
+    socket.write_all(&ownership(81, 3)).await?;
+    socket
+        .write_all(&frame(Opcode::RESPONSE_SET_HOST, &2i32.to_le_bytes()))
+        .await?;
+    client.until(Opcode::RESPONSE_SET_HOST).await?;
+    let cancelled = timeout(
+        Duration::from_secs(6),
+        read(&mut socket, Opcode::FORWARD_TO_OTHERS_SAVED),
+    )
+    .await??;
+    assert_eq!(cancelled, &ready(0xa2b3c4, false)[5..]);
+    let profile = timeout(
+        Duration::from_secs(6),
+        read(&mut socket, Opcode::SYNC_PLAYER_DATA),
+    )
+    .await??;
+    assert_eq!(profile, &spectator(2, true)[5..]);
+    let live = captain(&*client.ctx.read().await);
+    assert_eq!(live["observer"], true);
+    assert!(live["ship"].is_null());
+    client.stop().await?;
+
+    let context = Arc::default();
+    let played = replay_into(&path, Arc::clone(&context)).await?;
+    let profiles = played.iter().filter(|p| {
+        p.metadata.packet_type == PacketType::Outgoing
+            && matches!(
+                p.metadata.opcode,
+                PacketOpcode::U8(Opcode::SYNC_PLAYER_DATA)
+            )
+    });
+    assert_eq!(profiles.count(), 2);
+    assert_eq!(captain(&*context.read().await), live);
     Ok(())
 }
 

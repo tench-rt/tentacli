@@ -281,6 +281,46 @@ async fn windward_no_respawn_affects_only_pending_captains_live_and_in_replay() 
 }
 
 #[tokio::test]
+async fn windward_host_fallback_notifies_once_for_the_local_captain() -> Result<()> {
+    for replay in [false, true] {
+        let ctx = session(Mode::Player).await?;
+        if replay {
+            ctx.write().await.remove::<Live>();
+        }
+        terrain(&ctx, 1075, 1).await?;
+        receive(&ctx, joined()).await?;
+        receive(&ctx, avatar(901, 2)).await?;
+        receive(&ctx, ownership(81, 3)).await?;
+
+        // The host update is recorded before the local switch. The second
+        // snapshot must reach the observer even if the zone goes quiet.
+        let (tx, rx) = std::sync::mpsc::channel();
+        ctx.write()
+            .await
+            .insert::<crate::client::plugin::ContextObserver>(Box::new(move |_, state| {
+                let card = state.get::<World>().unwrap().card(Key::Player(2)).unwrap();
+                tx.send(card["observer"].as_bool().unwrap()).unwrap();
+            }));
+        let sent = receive(&ctx, frame(Opcode::RESPONSE_SET_HOST, &2i32.to_le_bytes())).await?;
+        if replay {
+            assert!(sent.is_empty());
+            let mut state = ctx.write().await;
+            let processor = player::PlayerProcessor;
+            processor.replay_outgoing(&mut player::profile(1, None)?, &mut state)?;
+            assert_eq!(rx.try_iter().collect::<Vec<_>>(), [false]);
+            for _ in 0..2 {
+                processor.replay_outgoing(&mut player::profile(2, None)?, &mut state)?;
+            }
+            assert_eq!(rx.try_iter().collect::<Vec<_>>(), [true]);
+        } else {
+            spectator_sync(&sent[1..]);
+            assert_eq!(rx.try_iter().collect::<Vec<_>>(), [false, true]);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn windward_locked_pending_avatar_does_not_send_a_saved_call() -> Result<()> {
     let ctx = session(Mode::Player).await?;
     terrain(&ctx, 1075, 1).await?;

@@ -5,7 +5,13 @@ use serde::Serialize;
 use super::types::Version;
 use crate::client::SharedContext;
 use crate::client::prelude::*;
-use crate::plugins::games::windward::{data::Data, objects, opcodes::Opcode};
+use crate::plugins::games::windward::{
+    PLUGIN_LABEL,
+    avatar::Spawn,
+    data::{Data, child},
+    objects::{self, World},
+    opcodes::Opcode,
+};
 
 #[derive(Packet, BinWrite, Serialize, FieldsMetadata)]
 #[name(SYNC_PLAYER_DATA)]
@@ -31,6 +37,23 @@ struct Incoming {
     // MyPlayer.Sync sends the full tagged profile, including /obs changes.
     player_id: i32,
     data: Data,
+}
+
+pub(super) fn restore(packet: &Packet, ctx: &mut CtxMap) -> anyhow::Result<()> {
+    // WWServer forwards SyncPlayerData only to peers. In particular, a new
+    // host without a friendly dock cancels its pending spawn locally. Read
+    // the recorded profile directly, independent of the current faction.
+    let profile = Incoming::read_le(&mut std::io::Cursor::new(&packet.content.body))?;
+    if child(&profile.data.value, "observer").and_then(|v| v.as_bool()) == Some(true)
+        && let Some(world) = ctx.get_mut::<World>()
+        && world.local == Some(profile.player_id)
+        && world.captain.is_some()
+        && world.spawn != Spawn::Spectating
+    {
+        world.spectate(profile.player_id);
+        crate::client::plugin::notify_observer(PLUGIN_LABEL, ctx);
+    }
+    Ok(())
 }
 
 pub(super) struct Handler;

@@ -119,6 +119,17 @@ pub(crate) fn advance(ctx: &mut CtxMap) -> Result<Vec<HandlerOutput>> {
     let Some(world) = ctx.get_mut::<World>() else {
         return Ok(vec![]);
     };
+    let before = world.spawn;
+    let out = advance_player(world, requested)?;
+    // A host transfer can cause a local role change after the incoming
+    // packet was observed. There may be no further traffic in this zone.
+    if before != Spawn::Spectating && world.spawn == Spawn::Spectating {
+        crate::client::plugin::notify_observer(super::super::PLUGIN_LABEL, ctx);
+    }
+    Ok(out)
+}
+
+fn advance_player(world: &mut World, requested: Option<i32>) -> Result<Vec<HandlerOutput>> {
     let (Some(local), Some(channel)) = (world.local, world.channel) else {
         return Ok(vec![]);
     };
@@ -139,13 +150,11 @@ pub(crate) fn advance(ctx: &mut CtxMap) -> Result<Vec<HandlerOutput>> {
         let out = if requested.is_some() {
             spectate(world, local, reason)?
         } else {
-            // Replay dispatches incoming packets only. A late restriction
-            // still changes the pending captain's card, without sending
-            // the recorded profile or readiness to a socket again.
+            // A late restriction also applies when the capture excludes
+            // the outgoing profile. Never regenerate requests in replay.
             world.spectate(local);
             vec![]
         };
-        crate::client::plugin::notify_observer(super::super::PLUGIN_LABEL, ctx);
         return Ok(out);
     }
     let Some(faction) = requested else {

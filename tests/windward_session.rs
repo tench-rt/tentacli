@@ -32,14 +32,16 @@ fn collect(output: &OrderedOutput, packets: &mut Vec<Packet>) -> Result<()> {
 }
 
 async fn replay(path: &Path) -> Result<Vec<Packet>> {
+    replay_into(path, Arc::default()).await
+}
+
+async fn replay_into(path: &Path, context: Arc<RwLock<CtxMap>>) -> Result<Vec<Packet>> {
     let (output, mut rx) = async_broadcast::broadcast(2048);
     let cancel = CancellationToken::new();
-    let mut ctx = CtxMap::new();
-    ctx.insert(Input {
+    context.write().await.insert(Input {
         path: Some(path.to_owned()),
         realtime: Some(false),
     });
-    let context = Arc::new(RwLock::new(ctx));
     let tasks = Replay.get_tasks(rx.clone(), Arc::default(), cancel, context)?;
     drop(output);
     let mut packets = Vec::new();
