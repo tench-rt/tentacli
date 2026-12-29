@@ -41,9 +41,23 @@ fn label(key: &str) -> String {
     name
 }
 
+// Paging counts wrapped rows. Resizing must keep the same logical field at
+// the top, even if the rows above it now wrap differently.
+#[derive(Clone, Copy)]
+enum Start {
+    Row(usize),
+    Field { index: usize, crop: u16 },
+}
+
+impl Default for Start {
+    fn default() -> Self {
+        Self::Row(0)
+    }
+}
+
 #[derive(Default)]
 pub struct Details {
-    start: usize,
+    start: Start,
     page: Option<Page>,
 }
 
@@ -59,9 +73,9 @@ impl Details {
         let Some(page) = &self.page else { return };
         let height = usize::from(page.area.height);
         if down && page.more {
-            self.start += height;
-        } else if !down && self.start > 0 {
-            self.start = self.start.saturating_sub(height);
+            self.start = Start::Row(page.top + height);
+        } else if !down && page.top > 0 {
+            self.start = Start::Row(page.top.saturating_sub(height));
         } else {
             return;
         }
@@ -69,7 +83,7 @@ impl Details {
     }
 
     pub fn can_scroll(&self) -> bool {
-        self.start > 0 || self.page.as_ref().is_some_and(|p| p.more)
+        self.page.as_ref().is_some_and(|p| p.top > 0 || p.more)
     }
 
     pub fn prepare(
@@ -84,15 +98,18 @@ impl Details {
             self.page = None;
             return;
         }
-        if self.page.as_ref().is_some_and(|page| page.area != area) {
-            self.start = 0;
-            self.page = None;
+        if self.page.as_ref().is_some_and(|page| page.area == area) {
+            return;
         }
-        self.page.get_or_insert_with(|| {
-            let mut page = Page::new(area, self.start);
-            page.fill(event, json, source, scope);
-            page
-        });
+        let mut page = Page::new(area, self.start);
+        page.fill(event, json, source, scope);
+        if matches!(self.start, Start::Row(_)) {
+            self.start = Start::Field {
+                index: page.first,
+                crop: page.crop,
+            };
+        }
+        self.page = Some(page);
     }
 
     pub fn render(&self, frame: &mut Frame) {
@@ -110,7 +127,9 @@ impl Details {
 // unrelated records, and one selected event can stay on screen for many frames.
 struct Page {
     area: Rect,
-    skip: usize,
+    start: Start,
+    first: usize,
+    top: usize,
     crop: u16,
     remaining: usize,
     more: bool,
@@ -118,10 +137,12 @@ struct Page {
 }
 
 impl Page {
-    fn new(area: Rect, skip: usize) -> Self {
+    fn new(area: Rect, start: Start) -> Self {
         Self {
             area,
-            skip,
+            start,
+            first: 0,
+            top: 0,
             crop: 0,
             remaining: usize::from(area.height),
             more: false,
@@ -142,15 +163,22 @@ impl Page {
                 .line_count(self.area.width)
                 .max(1)
         };
-        if self.skip >= height {
-            self.skip -= height;
-            return;
+        let mut visible = height;
+        if self.lines.is_empty() {
+            let skip = match self.start {
+                Start::Row(row) => row.saturating_sub(self.top),
+                Start::Field { index, .. } if self.first < index => height,
+                Start::Field { crop, .. } => usize::from(crop).min(height - 1),
+            };
+            if skip >= height {
+                self.top += height;
+                self.first += 1;
+                return;
+            }
+            self.crop = skip.min(u16::MAX as usize) as u16;
+            self.top += skip;
+            visible -= skip;
         }
-        if self.skip > 0 {
-            self.crop = self.skip as u16;
-        }
-        let visible = height - self.skip;
-        self.skip = 0;
         self.more = visible > self.remaining;
         self.remaining = self.remaining.saturating_sub(visible);
         self.lines.push(line);

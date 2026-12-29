@@ -7,7 +7,7 @@ use ratatui::prelude::{Color, Line, Span, Style, Stylize};
 use ratatui::symbols::border;
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 
-use super::shortcuts::{Shortcut, hints, shortcut};
+use super::shortcuts::{FULLSCREEN, PANELS, Shortcut, hints, shortcut};
 use crate::plugins::ui::tui::layout::center;
 use crate::plugins::ui::tui::theme::{
     BLACK_BG, DIVIDER, EXCLUDED_FG, FOCUS_BG, HEADER_FG, MATCH_BG, MUTED, PANEL_BG, PIN_FG, ROW_BG,
@@ -19,6 +19,7 @@ pub enum Group {
     Log,
     Activity,
     Json,
+    Hex,
     Viewer,
     Observer,
     Search,
@@ -35,6 +36,7 @@ impl Group {
             Self::Log => ("Log Viewer", "Log"),
             Self::Activity => ("Activity", "Activity"),
             Self::Json => ("JSON Navigator", "JSON"),
+            Self::Hex => ("HEX Viewer", "HEX"),
             Self::Viewer => ("Object Viewer", "Viewer"),
             Self::Observer => ("Object Observer", "Observer"),
             Self::Search => ("Object search", "Search"),
@@ -49,7 +51,7 @@ impl Group {
     pub fn color(self) -> Color {
         match self {
             Self::Log | Self::Activity => PIN_FG,
-            Self::Json => FOCUS_BG,
+            Self::Json | Self::Hex => FOCUS_BG,
             Self::Viewer => Color::Rgb(164, 222, 141),
             Self::Observer => Color::Rgb(197, 167, 255),
             Self::Search => MATCH_BG,
@@ -173,12 +175,20 @@ impl Help {
         if focused {
             self.active = self.sections.len();
         }
+        let mut keys: Vec<_> = keys
+            .into_iter()
+            .filter(|k| !k.description.is_empty())
+            .collect();
+        match group {
+            Group::Log | Group::Activity | Group::Json | Group::Hex => {
+                keys.extend([FULLSCREEN, PANELS])
+            }
+            Group::Viewer | Group::Observer => keys.push(FULLSCREEN),
+            _ => {}
+        }
         self.sections.push(Section {
             group,
-            keys: keys
-                .into_iter()
-                .filter(|k| !k.description.is_empty())
-                .collect(),
+            keys,
             tab: Rect::default(),
             page: 0,
         });

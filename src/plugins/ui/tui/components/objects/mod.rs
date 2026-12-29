@@ -66,6 +66,7 @@ pub struct Objects {
     sources: BTreeMap<ServerLabel, ObjectSource>,
     activity_sources: BTreeSet<ServerLabel>,
     opened: bool,
+    pub(super) fullscreen: bool,
     observing: bool,
     dirty: bool,
     refreshed: Option<Instant>,
@@ -153,6 +154,7 @@ impl Objects {
 
     pub fn close(&mut self) {
         self.opened = false;
+        self.fullscreen = false;
         self.show_excluded = false;
         self.searching = false;
     }
@@ -507,6 +509,7 @@ impl EventHandler<KeyEvent> for Objects {
                 self.history_rows.crop = 0;
             }
             KeyCode::Esc | KeyCode::Char('o' | 'O') => self.close(),
+            KeyCode::F(3) => self.fullscreen = !self.fullscreen,
             KeyCode::Tab | KeyCode::BackTab => {
                 self.observing = !self.observing;
                 if !self.observing {

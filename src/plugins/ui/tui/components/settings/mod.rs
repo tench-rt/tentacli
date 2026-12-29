@@ -14,6 +14,7 @@ pub enum Tab {
     General,
     Hex,
     Observer,
+    Layout,
 }
 
 impl Tab {
@@ -23,6 +24,7 @@ impl Tab {
             Self::General => &[Theme, AdditionalMarkers],
             Self::Hex => &[HexMarkers],
             Self::Observer => &[Duration, Animation, ChangeMarkers],
+            Self::Layout => &[Adaptive, ShowHex, ShowStats, LogWidth],
         }
     }
 
@@ -31,6 +33,7 @@ impl Tab {
             Self::General => draft.general = Default::default(),
             Self::Hex => draft.hex = Default::default(),
             Self::Observer => draft.object_observer = Default::default(),
+            Self::Layout => draft.layout = Default::default(),
         }
     }
 }
@@ -43,6 +46,10 @@ enum OptionKey {
     Duration,
     Animation,
     ChangeMarkers,
+    Adaptive,
+    ShowHex,
+    ShowStats,
+    LogWidth,
 }
 
 impl OptionKey {
@@ -54,6 +61,10 @@ impl OptionKey {
             Self::Duration => ("Duration", "Time to keep changes visible."),
             Self::Animation => ("Fade", "Fade changed values over time."),
             Self::ChangeMarkers => ("Markers", "Mark changed values with *."),
+            Self::Adaptive => ("Adaptive", "Fit panels to the terminal."),
+            Self::ShowHex => ("HEX", "Show the HEX panel."),
+            Self::ShowStats => ("Stats", "Show counts below the log."),
+            Self::LogWidth => ("Log width", "Preferred log width."),
         }
     }
 
@@ -83,6 +94,22 @@ impl OptionKey {
                 "Change markers",
                 "Show a star next to each recently changed value in Object Observer.",
             ),
+            Self::Adaptive => (
+                "Adaptive layout",
+                "Show fewer panels when space is limited. Use Tab to switch between panels.",
+            ),
+            Self::ShowHex => (
+                "Show HEX",
+                "Include packet bytes in the layout and in the Tab cycle.",
+            ),
+            Self::ShowStats => (
+                "Show statistics",
+                "Show packet and message counts below the log when there is room.",
+            ),
+            Self::LogWidth => (
+                "Log column width",
+                "Preferred share of the screen for Packets or Activity. Narrow layouts may adjust it temporarily.",
+            ),
         }
     }
 
@@ -102,6 +129,10 @@ impl OptionKey {
             Self::HexMarkers => settings.hex.highlight_markers,
             Self::Animation => observer.highlight_animation,
             Self::ChangeMarkers => observer.change_markers,
+            Self::Adaptive => settings.layout.adaptive,
+            Self::ShowHex => settings.layout.show_hex,
+            Self::ShowStats => settings.layout.show_stats,
+            Self::LogWidth => return format!("{}%", settings.layout.log_width_percent),
         };
         if enabled { "On" } else { "Off" }.into()
     }
@@ -147,6 +178,23 @@ impl OptionKey {
             Self::HexMarkers => return toggle(&mut draft.hex.highlight_markers),
             Self::Animation => return toggle(&mut draft.object_observer.highlight_animation),
             Self::ChangeMarkers => return toggle(&mut draft.object_observer.change_markers),
+            Self::Adaptive => return toggle(&mut draft.layout.adaptive),
+            Self::ShowHex => return toggle(&mut draft.layout.show_hex),
+            Self::ShowStats => return toggle(&mut draft.layout.show_stats),
+            Self::LogWidth => {
+                let mut widths: Vec<_> = (20..=80).step_by(5).collect();
+                widths.push(draft.layout.log_width_percent);
+                widths.sort_unstable();
+                widths.dedup();
+                widths
+                    .into_iter()
+                    .map(|width| {
+                        let mut choice = *draft;
+                        choice.layout.log_width_percent = width;
+                        choice
+                    })
+                    .collect()
+            }
         };
         Some(Editor {
             original: *draft,
@@ -186,9 +234,9 @@ impl Dialog {
         Self {
             draft: saved,
             tabs: if observer {
-                &[Tab::General, Tab::Hex, Tab::Observer]
+                &[Tab::General, Tab::Hex, Tab::Observer, Tab::Layout]
             } else {
-                &[Tab::General, Tab::Hex]
+                &[Tab::General, Tab::Hex, Tab::Layout]
             },
             strip: Tabs::default(),
             active: 0,

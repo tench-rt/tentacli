@@ -76,6 +76,20 @@ async fn mindustry_pin_learns_name_and_preserves_history_filter_and_hex() -> any
             changes.contains("Nova") && changes.contains("name"),
             "{changes}"
         );
+        input(&mut app, KeyCode::F(3)).await;
+        let narrow = draw(&mut app, 32, 18);
+        assert!(
+            narrow.contains("Nova") && narrow.contains("Object Observer"),
+            "{narrow}"
+        );
+        input(&mut app, KeyCode::Tab).await;
+        let viewer = draw(&mut app, 32, 18);
+        assert!(
+            viewer.contains("Object Viewer") && viewer.contains("Nova"),
+            "{viewer}"
+        );
+        keys(&mut app, &[KeyCode::Tab, KeyCode::F(3)]).await;
+        assert_eq!(draw(&mut app, 200, 34), changes);
         input(&mut app, KeyCode::Char('f')).await;
         assert_eq!(app.log_viewer.filter_target(), Some((PLUGIN_LABEL, 42)));
         feed(&mut app, &ctx, building(42, 10), replay).await?;
@@ -99,6 +113,20 @@ async fn mindustry_pin_learns_name_and_preserves_history_filter_and_hex() -> any
                 .contains("41800000")
         );
         input(&mut app, KeyCode::Right).await;
+        let event = draw(&mut app, 180, 34);
+        let selected = app.log_viewer.selected();
+        for (width, height) in [(48, 12), (80, 16), (160, 28)] {
+            input(&mut app, KeyCode::F(3)).await;
+            assert!(draw(&mut app, width, height).contains("entities/0/x"));
+            for _ in 0..3 {
+                input(&mut app, KeyCode::Tab).await;
+                draw(&mut app, width, height);
+            }
+            input(&mut app, KeyCode::F(3)).await;
+            assert_eq!(app.log_viewer.selected(), selected);
+            assert_eq!(app.log_viewer.filter_target(), Some((PLUGIN_LABEL, 42)));
+            assert_eq!(draw(&mut app, 180, 34), event);
+        }
         input(&mut app, KeyCode::Esc).await;
         input(&mut app, KeyCode::Esc).await;
         finish_search(&mut app).await;

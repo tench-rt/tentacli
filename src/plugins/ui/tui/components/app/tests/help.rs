@@ -39,6 +39,8 @@ async fn help_scrolls_resizes_and_consumes_keys_without_moving_the_log() {
     assert_eq!(draw(&mut app, 68, 16), top);
     input(&mut app, KeyCode::Tab).await;
     input(&mut app, KeyCode::Tab).await;
+    assert!(draw(&mut app, 68, 16).contains("› HEX Viewer"));
+    input(&mut app, KeyCode::Tab).await;
     let viewer = draw(&mut app, 68, 16);
     assert!(
         viewer.contains("› Object Viewer") && viewer.contains("Switch to Object Observer"),
@@ -52,9 +54,10 @@ async fn help_scrolls_resizes_and_consumes_keys_without_moving_the_log() {
     );
     input(&mut app, KeyCode::PageUp).await;
     assert_eq!(draw(&mut app, 68, 16), viewer);
-    // All four events can arrive between two terminal refreshes.
+    // These events can arrive between two terminal refreshes.
     input(&mut app, KeyCode::Esc).await;
     input(&mut app, KeyCode::F(1)).await;
+    input(&mut app, KeyCode::Tab).await;
     input(&mut app, KeyCode::Tab).await;
     input(&mut app, KeyCode::Tab).await;
     input(&mut app, KeyCode::PageDown).await;
@@ -207,15 +210,18 @@ async fn help_highlights_only_the_selected_panel_and_leaves_global_unstyled() {
     add(&mut app, game::PLUGIN_LABEL, "OBJECT", json!({"value": 1})).await;
     let (width, height) = (144, 34);
     let original = buffer(&mut app, width, height);
-    let [log, details] = split_horizontal(
+    let panels = Panels::new(
         original.area.inner(Margin {
             horizontal: 1,
             vertical: 1,
         }),
-        Values::Percentages([40, 60]),
+        app.settings.saved.layout,
+        Panel::Log,
+        false,
+        false,
     );
-    let log = LogViewer::layout(log)[0];
-    let json = JsonNavigator::layout(details)[0];
+    let log = panels.log;
+    let json = panels.details;
     let packet = original.pos_of(
         original
             .content
@@ -273,6 +279,9 @@ async fn help_highlights_only_the_selected_panel_and_leaves_global_unstyled() {
     let screen = buffer(&mut app, width, height);
     assert_eq!(screen[(x, y)].symbol(), "▌");
     assert_eq!(screen[(x, y)].fg, Group::Json.color());
+    check_frame(&screen, panels.hex, Group::Hex);
+    input(&mut app, KeyCode::Down).await;
+    let screen = buffer(&mut app, width, height);
     let objects = center(
         original.area,
         Constraint::Length(width * 88 / 100),
@@ -306,6 +315,7 @@ async fn help_preserves_each_tabs_page_and_keeps_all_shortcuts_reachable() {
     input(&mut app, KeyCode::Char('?')).await;
     input(&mut app, KeyCode::Tab).await;
     input(&mut app, KeyCode::Tab).await;
+    input(&mut app, KeyCode::Tab).await;
     let first = draw(&mut app, 68, 16);
     input(&mut app, KeyCode::PageDown).await;
     let second = draw(&mut app, 68, 16);
@@ -318,10 +328,11 @@ async fn help_preserves_each_tabs_page_and_keeps_all_shortcuts_reachable() {
         input(&mut app, KeyCode::PageDown).await;
     }
     let last = draw(&mut app, 48, 14);
-    assert!(
-        last.contains("Home/End") && last.contains("First/last"),
-        "{last}"
-    );
+    assert!(last.contains("F3") && last.contains("Expand"), "{last}");
     let wide = draw(&mut app, 144, 34);
-    assert!(wide.contains("Switch to Object Observer") && wide.contains("Home/End"));
+    assert!(
+        wide.contains("Switch to Object Observer")
+            && wide.contains("Home/End")
+            && wide.contains("First/last")
+    );
 }
