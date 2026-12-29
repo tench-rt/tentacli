@@ -205,7 +205,13 @@ async fn cs16_distinguishes_a_held_weapon_from_dropped_and_map_items() -> anyhow
         )
         .await?;
         input(&mut app, KeyCode::Char('o')).await;
-        let list = draw(&mut app, 160, 30);
+        // With several games enabled the Source column takes some of
+        // the name's width. The status should still be readable before
+        // expanding the terminal to check the full entity numbers.
+        let compact = draw(&mut app, 160, 30);
+        assert!(compact.contains("Glock-18 · Dropped"), "{compact}");
+        assert!(compact.contains("Glock-18 · On the map"), "{compact}");
+        let list = draw(&mut app, 200, 30);
         assert!(list.contains("Glock-18 · Dropped · #17"), "{list}");
         assert!(list.contains("Glock-18 · On the map · #18"), "{list}");
         input(&mut app, KeyCode::Enter).await;
