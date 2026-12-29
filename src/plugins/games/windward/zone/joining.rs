@@ -4,7 +4,11 @@ use serde::Serialize;
 
 use crate::client::SharedContext;
 use crate::client::prelude::*;
-use crate::plugins::games::windward::{objects, player::Profile};
+use crate::plugins::games::windward::{
+    connection::{Live, Phase},
+    objects,
+    player::Profile,
+};
 
 #[derive(Packet, BinRead, Serialize, FieldsMetadata)]
 #[br(little)]
@@ -28,6 +32,13 @@ impl PacketHandler for Handler {
         context: SharedContext,
     ) -> anyhow::Result<Vec<HandlerOutput>> {
         let roster = Incoming::unpack(packet)?;
+        // A server-initiated transfer can start while already playing.
+        // Wait for the new channel's final join before acting on its host.
+        if let Some(live) = context.write().await.get_mut::<Live>()
+            && live.phase == Phase::Ready
+        {
+            live.phase = Phase::Entering;
+        }
         objects::record(packet, context, |world, row| {
             world.enter(roster.channel_id);
             world.current_zone(row);

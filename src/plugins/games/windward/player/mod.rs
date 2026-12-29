@@ -6,7 +6,8 @@ mod rename;
 mod sync;
 mod types;
 
-pub(super) use types::Profile;
+pub(super) use sync::profile;
+pub(super) use types::{Profile, Version};
 
 use crate::client::prelude::*;
 use crate::plugins::games::windward::opcodes::Opcode;

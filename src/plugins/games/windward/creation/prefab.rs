@@ -4,7 +4,7 @@ use serde::Serialize;
 
 use crate::client::SharedContext;
 use crate::client::prelude::*;
-use crate::plugins::games::windward::{calls, objects};
+use crate::plugins::games::windward::{avatar, calls, objects};
 
 #[derive(BinRead, Serialize, FieldsMetadata)]
 struct Arguments {
@@ -22,19 +22,27 @@ impl PacketHandler for Handler {
         context: SharedContext,
     ) -> anyhow::Result<Vec<HandlerOutput>> {
         calls::arguments::<Arguments>(packet, 0)?;
-        objects::record(packet, context, |world, row| {
+        let mut avatar_uid = None;
+        objects::record(packet, context.clone(), |world, row| {
             if row["prefab"] == "Prefabs/Player"
                 && let Some(id) = row["creator_id"].as_i64()
             {
                 let owner = id as i32;
                 if calls::uid(row) != 0 {
                     world.avatars.insert(calls::uid(row), owner);
+                    if world.local == Some(owner) {
+                        avatar_uid = Some(calls::uid(row));
+                    }
                 }
                 world.player(owner, row);
             } else {
                 calls::spawn(world, row, "Prefab");
             }
         })
-        .await
+        .await?;
+        match avatar_uid {
+            Some(uid) => avatar::created(&mut *context.write().await, uid),
+            None => Ok(vec![]),
+        }
     }
 }

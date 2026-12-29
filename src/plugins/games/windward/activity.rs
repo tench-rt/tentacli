@@ -92,7 +92,9 @@ fn action(op: u8, row: &Value) -> Option<(&'static str, &'static str)> {
         Op::RESPONSE_SET_CHANNEL_DATA => ("ZONE", "info"),
         Op::RESPONSE_CREATE => (
             "SPAWN",
-            if row["unit_name"].is_string() {
+            // A player ship inherits the captain's name from the roster.
+            // Its own creation packet only carries the UID and prefab.
+            if row["unit_name"].is_string() && row["uses_captain_name"] != true {
                 "unit_name"
             } else {
                 "uid"
@@ -154,6 +156,9 @@ fn remote(row: &Value) -> Option<(&'static str, &'static str)> {
             Method::WAR_START => ("WAR", "challenger"),
             Method::WAR_END => ("WAR", "winner"),
             Method::AFK => ("PLAYER", "away"),
+            Method::READY_TO_RESPAWN => ("READY", "ready_to_respawn"),
+            Method::RESPAWN => ("RESPAWN", "position/0"),
+            Method::OBJECT_DATA => ("STATE", "state"),
             Method::REGIONAL_DATA => ("PROFILE", "regional_data"),
             Method::SUMMARY => ("STATS", "total_damage"),
             Method::START_FACTION => ("PLAYER", "starting_faction"),
@@ -189,6 +194,11 @@ fn event(packet: &Packet, row: &Value, prefix: &str, kind: &'static str, field: 
         .map(|(x, z)| format!("({x:.1}, {z:.1})"));
     let summary = match kind {
         "MOVEMENT" => position.clone().unwrap_or_default(),
+        "READY" if row["ready_to_respawn"] == 1 => "waiting for a spawn point".to_owned(),
+        "READY" => "no longer waiting for a spawn point".to_owned(),
+        "RESPAWN" => position
+            .clone()
+            .unwrap_or_else(|| "host assigned a spawn point".to_owned()),
         "SPAWN" => row["prefab"]
             .as_str()
             .map(str::to_owned)
@@ -290,7 +300,10 @@ fn event(packet: &Packet, row: &Value, prefix: &str, kind: &'static str, field: 
     };
     if let Some(id) = id {
         event.participant(id, objects::kind(row));
-        if transition == ActivityTransition::Appeared && !row["unit_name"].is_string() {
+        if transition == ActivityTransition::Appeared
+            && !row["unit_name"].is_string()
+            && !row["nickname"].is_string()
+        {
             event.awaiting_name = Some(id);
         }
         if transition == ActivityTransition::Other

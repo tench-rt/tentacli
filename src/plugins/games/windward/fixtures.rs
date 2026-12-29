@@ -104,6 +104,33 @@ pub(super) fn remote(uid: u32, method: &str, count: u8) -> Vec<u8> {
     body
 }
 
+pub(crate) fn avatar(uid: u32, owner: i32) -> Vec<u8> {
+    frame(
+        Opcode::RESPONSE_CREATE,
+        &creation(uid, owner, "Prefabs/Player", Create::PREFAB, 0),
+    )
+}
+
+pub(crate) fn ready(uid: u32, waiting: bool) -> Vec<u8> {
+    // The host sees the saved flag on this specific avatar, not the ship.
+    let mut body = remote(uid, Method::READY_TO_RESPAWN, 2);
+    body.extend([1, u8::from(waiting), 7]);
+    text(&mut body, "??");
+    frame(Opcode::FORWARD_TO_OTHERS_SAVED, &body)
+}
+
+pub(crate) fn respawn(sender: i32, avatar: u32, x: f32) -> Vec<u8> {
+    // Directed calls carry the sender ID after forwarding by WWServer.
+    let mut body = sender.to_le_bytes().to_vec();
+    body.extend(remote(avatar, Method::RESPAWN, 4));
+    body.push(4);
+    body.extend(81i32.to_le_bytes()); // Northport
+    vector(&mut body, x, 0., -24.25);
+    float(&mut body, 72.5);
+    body.extend([1, 1]); // Reset the saved spawn point.
+    frame(Opcode::FORWARD_TO_PLAYER, &body)
+}
+
 pub(crate) fn rename(uid: u32, name: &str) -> Vec<u8> {
     let mut body = remote(uid, Method::RENAME, 1);
     body.push(7);

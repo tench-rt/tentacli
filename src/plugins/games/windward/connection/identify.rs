@@ -5,12 +5,13 @@ use serde::Serialize;
 use super::types::{Live, Phase, reject};
 use crate::client::SharedContext;
 use crate::client::prelude::*;
-use crate::plugins::games::windward::{fields::Text, opcodes::Opcode};
+use crate::plugins::games::windward::{
+    config::Mode, fields::Text, opcodes::Opcode, player::Version,
+};
 
 // TcpProtocol.VerifyRequestID checks the network version. GameConfig.version
 // is a separate value carried by the player's root DataNode.
 const PROTOCOL: i32 = 12;
-const GAME_VERSION: i32 = 1706170;
 
 #[derive(Packet, BinWrite, Serialize, FieldsMetadata)]
 #[name(REQUEST_ID)]
@@ -19,23 +20,7 @@ const GAME_VERSION: i32 = 1706170;
 struct Hello {
     protocol: i32,
     name: Text,
-    player: Observer,
-}
-
-// MyPlayer.isObserver and UIGameChat's /obs read the boolean child of
-// the Version node. Send it at login so even the first roster sees it.
-// This profile has no character inventory, Steam account or device ID.
-#[derive(BinWrite, Serialize, FieldsMetadata)]
-struct Observer {
-    root_type: u8,
-    root_name: Text,
-    value_type: u8,
-    version: i32,
-    children: u8,
-    key: Text,
-    flag_type: u8,
-    observer: u8,
-    leaf_children: u8,
+    player: Version,
 }
 
 pub(crate) struct Identify;
@@ -50,17 +35,7 @@ impl OutputBuilder for Identify {
         let hello = Hello {
             protocol: PROTOCOL,
             name: Text(live.config.name.clone()),
-            player: Observer {
-                root_type: 14, // DataNode
-                root_name: Text("Version".into()),
-                value_type: 4, // Int32
-                version: GAME_VERSION,
-                children: 1,
-                key: Text("observer".into()),
-                flag_type: 1, // Boolean
-                observer: 1,
-                leaf_children: 0,
-            },
+            player: Version::login(live.config.mode == Mode::Spectator),
         };
         Ok(vec![HandlerOutput::Packets(vec![hello.pack()?])])
     }
@@ -84,7 +59,7 @@ struct Incoming {
 #[bw(little)]
 struct Alias {
     // GameServer.ProcessPlayerPacket requires an alias before joining.
-    // The standalone observer only advertises its configured public name.
+    // Both modes advertise only the configured public name.
     alias: Text,
 }
 

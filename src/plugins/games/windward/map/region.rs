@@ -6,6 +6,7 @@ use super::types::Cell;
 use crate::client::SharedContext;
 use crate::client::prelude::*;
 use crate::plugins::games::windward::{
+    avatar,
     calls::{self, Int},
     fields::Text,
     objects,
@@ -34,7 +35,7 @@ impl PacketHandler for Handler {
         context: SharedContext,
     ) -> anyhow::Result<Vec<HandlerOutput>> {
         let args = calls::arguments::<Arguments>(packet, 2)?;
-        objects::record(packet, context, |world, row| {
+        objects::record(packet, context.clone(), |world, row| {
             let cell = args.cell;
             let grid = (cell.grid_x.0, cell.grid_y.0);
             world.grid.insert(cell.id.0, grid);
@@ -48,6 +49,7 @@ impl PacketHandler for Handler {
             .into();
             world.current_zone(row);
         })
-        .await
+        .await?;
+        avatar::advance(&mut *context.write().await)
     }
 }

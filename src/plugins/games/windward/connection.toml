@@ -1,9 +1,14 @@
 [connection]
-# Original Windward, direct TCP. The observer occupies one player slot.
+# Original Windward, direct TCP. Both modes occupy one player slot.
 host = "127.0.0.1:5127"
 name = "Tentacli"
+# "spectator" uses /obs. "player" joins with a temporary starter Sloop.
+mode = "spectator"
+# Player mode uses a local non-pirate town unless given a faction (1–7).
+# Locked zones and servers requiring saved characters use spectator mode.
+# faction = 1
 # Choose an existing zone at login, or set its numeric channel ID here.
-# 10000 stays on the world map. Empty zones offer saved state only.
+# 10000 stays on the world map. Empty zones have no world simulation.
 # zone = 10000
 
 [recording]

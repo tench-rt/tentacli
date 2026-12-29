@@ -26,6 +26,11 @@ impl Key {
 #[derive(Default)]
 pub(super) struct World {
     pub local: Option<i32>,
+    pub captain: Option<String>,
+    pub seed: Option<i32>,
+    pub server_ships: Option<bool>,
+    pub map_ships: Option<bool>,
+    pub spawn: super::avatar::Spawn,
     pub channel: Option<i32>,
     pub host: Option<i32>,
     // Grid coordinates are scoped to one saved world, across channel changes.
@@ -42,10 +47,15 @@ impl World {
     pub fn reset(&mut self) {
         self.leave();
         self.local = None;
+        self.captain = None;
+        self.seed = None;
+        self.server_ships = None;
+        self.map_ships = None;
         self.grid.clear();
     }
 
     pub fn leave(&mut self) {
+        self.spawn = Default::default();
         self.channel = None;
         self.host = None;
         self.loaded = false;
@@ -60,6 +70,7 @@ impl World {
 
     pub fn load_level(&mut self, row: &mut Value) {
         if self.loaded {
+            self.spawn = Default::default();
             // GameServer.ProcessChannelPacket calls Channel.Reset on a
             // reload, even for the same scene. The player roster survives,
             // but objectCounter restarts and the previous UIDs are invalid.
@@ -117,6 +128,12 @@ impl World {
 
     pub fn card(&self, key: Key) -> Option<&Value> {
         self.cards.get(&key)
+    }
+
+    pub fn entities(&self, kind: &'static str) -> impl Iterator<Item = &Value> {
+        self.cards.iter().filter_map(move |(key, card)| {
+            (matches!(key, Key::Entity(_)) && card["kind"] == kind).then_some(card)
+        })
     }
 
     pub fn kind(&self, key: Key) -> Option<&'static str> {
@@ -195,6 +212,22 @@ impl World {
 
     pub fn player(&mut self, id: i32, row: &mut Value) {
         let key = Key::Player(id);
+        if self.local == Some(id) {
+            row["local"] = true.into();
+            if !row["observer"].is_boolean() {
+                row["observer"] = (self.captain.is_none()
+                    || self.spawn == super::avatar::Spawn::Spectating)
+                    .into();
+            }
+            if let Some(name) = &self.captain {
+                if !row["nickname"].is_string() && self.name(key).is_none() {
+                    row["nickname"] = name.clone().into();
+                }
+                if row["observer"] == false && !row["ship"].is_string() {
+                    row["ship"] = "Sloop".into();
+                }
+            }
+        }
         let previous = self.name(key);
         let name = row["nickname"]
             .as_str()
@@ -212,9 +245,6 @@ impl World {
             });
         let identified = previous != Some(name.as_str());
         row["player_id"] = id.into();
-        if self.local == Some(id) {
-            row["observer"] = true.into();
-        }
         if let Some(before) = self
             .cards
             .get(&key)
@@ -236,6 +266,20 @@ impl World {
                 card["name"] = name.clone().into();
                 card["unit_name"] = name.clone().into();
             }
+        }
+    }
+
+    pub fn spectate(&mut self, local: i32) {
+        self.spawn = super::avatar::Spawn::Spectating;
+        // WWServer forwards SyncPlayerData only to the other players.
+        // An avatar may already be visible when the host changes the rules.
+        if let Some(card) = self
+            .cards
+            .get_mut(&Key::Player(local))
+            .and_then(Value::as_object_mut)
+        {
+            card.insert("observer".into(), true.into());
+            card.remove("ship");
         }
     }
 

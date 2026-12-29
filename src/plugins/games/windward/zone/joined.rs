@@ -5,6 +5,7 @@ use serde::Serialize;
 use crate::client::SharedContext;
 use crate::client::prelude::*;
 use crate::plugins::games::windward::{
+    avatar,
     connection::{Live, Phase, reject},
     fields::Text,
     objects,
@@ -24,6 +25,15 @@ struct Incoming {
 }
 
 pub(super) struct Handler;
+
+pub(super) fn finish(ctx: &mut CtxMap) -> anyhow::Result<Vec<HandlerOutput>> {
+    if let Some(live) = ctx.get_mut::<Live>() {
+        live.phase = Phase::Ready;
+    }
+    let mut out = avatar::advance(ctx)?;
+    out.push(HandlerOutput::Requests(vec![Request::Ready]));
+    Ok(out)
+}
 
 #[async_trait]
 impl PacketHandler for Handler {
@@ -49,10 +59,7 @@ impl PacketHandler for Handler {
                 live.phase = Phase::Zones;
                 Ok(vec![HandlerOutput::Packets(vec![super::request_list()?])])
             }
-            Phase::Map | Phase::Entering => {
-                live.phase = Phase::Ready;
-                Ok(vec![HandlerOutput::Requests(vec![Request::Ready])])
-            }
+            Phase::Map | Phase::Entering => finish(&mut ctx),
             _ => Ok(vec![]),
         }
     }

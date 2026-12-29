@@ -4,7 +4,7 @@ use serde::Serialize;
 
 use crate::client::SharedContext;
 use crate::client::prelude::*;
-use crate::plugins::games::windward::{calls, objects};
+use crate::plugins::games::windward::{avatar, calls, objects};
 
 #[derive(BinRead, Serialize, FieldsMetadata)]
 struct Arguments {
@@ -22,10 +22,11 @@ impl PacketHandler for Handler {
         context: SharedContext,
     ) -> anyhow::Result<Vec<HandlerOutput>> {
         calls::arguments::<Arguments>(packet, 0)?;
-        objects::record(packet, context, |world, row| {
+        objects::record(packet, context.clone(), |world, row| {
             row["terrain_ready"] = true.into();
             world.current_zone(row);
         })
-        .await
+        .await?;
+        avatar::advance(&mut *context.write().await)
     }
 }

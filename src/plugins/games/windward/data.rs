@@ -14,6 +14,14 @@ use crate::client::prelude::*;
 pub(super) type Data = ValueField<false>;
 pub(super) type Node = ValueField<true>;
 
+pub(super) fn child<'a>(node: &'a Value, key: &str) -> Option<&'a Value> {
+    node["children"]
+        .as_array()?
+        .iter()
+        .find(|child| child["name"] == key)?
+        .get("value")
+}
+
 // Server options use Write(DataNode) directly. Player data instead uses
 // WriteObject, with a leading tag (0 for null, 14 for a DataNode).
 #[derive(Serialize)]

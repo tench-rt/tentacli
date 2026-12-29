@@ -4,7 +4,11 @@ use serde::Serialize;
 
 use crate::client::SharedContext;
 use crate::client::prelude::*;
-use crate::plugins::games::windward::objects::{self, Key};
+use crate::plugins::games::windward::{
+    avatar,
+    connection::Live,
+    objects::{self, Key, World},
+};
 
 #[derive(Packet, BinRead, Serialize, FieldsMetadata)]
 #[br(little)]
@@ -31,20 +35,18 @@ impl PacketHandler for Handler {
             world.current_zone(row);
         })
         .await?;
-        let ctx = context.read().await;
-        if ctx.get::<super::super::connection::Live>().is_some()
-            && ctx
-                .get::<super::super::objects::World>()
-                .is_some_and(|world| {
-                    world.local == Some(incoming.player_id)
-                        && world.channel != Some(super::types::MAP)
-                })
+        let mut ctx = context.write().await;
+        let mut out = avatar::advance(&mut ctx)?;
+        if ctx.get::<Live>().is_some()
+            && ctx.get::<World>().is_some_and(|world| {
+                world.local == Some(incoming.player_id) && world.channel != Some(super::types::MAP)
+            })
         {
-            return Ok(vec![HandlerOutput::Messages(vec![Message{
-                msg_type:MsgType::Info,
-                text:"Windward assigned this spectator as zone host. Saved state is visible, but Tentacli does not simulate the zone.".into(),
-            }])]);
+            out.push(HandlerOutput::Messages(vec![Message {
+                msg_type: MsgType::Info,
+                text: "Windward assigned Tentacli as host. The saved zone is visible without world simulation.".into(),
+            }]));
         }
-        Ok(vec![])
+        Ok(out)
     }
 }

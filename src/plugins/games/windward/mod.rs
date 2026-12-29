@@ -1,5 +1,5 @@
-//! Original Windward (Steam build 1897873). A direct TNet connection
-//! advertises the same observer flag as /obs, without spawning a ship.
+//! Original Windward (Steam build 1897873). Direct TNet connections use
+//! /obs by default. Player mode joins with a temporary starter ship.
 
 mod activity;
 mod avatar;
@@ -93,6 +93,28 @@ impl NetworkPlugin for WindwardPlugin {
         Some(SessionProfile {
             config: CONFIG,
             start_at: "RESPONSE_ID",
+            // WWServer omits our own profile from the channel roster.
+            // Keep the captain's public name for player sessions. Empty
+            // metadata also covers recordings from the spectator-only build.
+            describe: |ctx| {
+                Ok(ctx
+                    .get::<objects::World>()
+                    .and_then(|world| world.captain.as_deref())
+                    .unwrap_or_default()
+                    .as_bytes()
+                    .to_vec())
+            },
+            restore: |data, ctx| {
+                let captain = if data.is_empty() {
+                    None
+                } else {
+                    let name = std::str::from_utf8(data)?;
+                    config::validate_name(name)?;
+                    Some(name.to_owned())
+                };
+                ctx.entry::<objects::World>().or_default().captain = captain;
+                Ok(())
+            },
             // A custom capture boundary must still exclude file transfers,
             // aliases, account metadata and admin credentials.
             allowed: |packet| match packet.metadata.opcode {
@@ -129,11 +151,11 @@ impl NetworkPlugin for WindwardPlugin {
         cancel: &CancellationToken,
         context: SharedContext,
     ) -> anyhow::Result<()> {
-        context.write().await.insert(Live::new(
-            self.config()?.connection.clone(),
-            packets,
-            cancel.clone(),
-        ));
+        let connection = self.config()?.connection.clone();
+        let mut ctx = context.write().await;
+        ctx.entry::<objects::World>().or_default().captain =
+            (connection.mode == config::Mode::Player).then(|| connection.name.clone());
+        ctx.insert(Live::new(connection, packets, cancel.clone()));
         Ok(())
     }
 

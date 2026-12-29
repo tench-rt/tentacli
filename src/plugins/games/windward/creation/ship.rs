@@ -5,6 +5,7 @@ use serde::Serialize;
 use crate::client::SharedContext;
 use crate::client::prelude::*;
 use crate::plugins::games::windward::{
+    avatar::Spawn,
     calls::{self, Float, Int, Vector3},
     objects,
 };
@@ -30,6 +31,11 @@ impl PacketHandler for Handler {
         calls::arguments::<Arguments>(packet, 3)?;
         objects::record(packet, context, |world, row| {
             super::types::player_ship(world, row);
+            // The server echo is authoritative in both live and recorded
+            // sessions. A later noRespawn rule only affects future spawns.
+            if row["local"] == true && world.captain.is_some() && calls::uid(row) != 0 {
+                world.spawn = Spawn::Afloat;
+            }
         })
         .await
     }

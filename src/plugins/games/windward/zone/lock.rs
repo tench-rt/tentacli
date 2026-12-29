@@ -4,12 +4,13 @@ use serde::Serialize;
 
 use crate::client::SharedContext;
 use crate::client::prelude::*;
-use crate::plugins::games::windward::objects;
+use crate::plugins::games::windward::{avatar, objects};
 
 #[derive(Packet, BinRead, Serialize, FieldsMetadata)]
 #[br(little)]
 struct Incoming {
     // A locked channel rejects persistent calls and object creation.
+    #[br(assert(locked <= 1))]
     locked: u8,
 }
 
@@ -23,9 +24,10 @@ impl PacketHandler for Handler {
         context: SharedContext,
     ) -> anyhow::Result<Vec<HandlerOutput>> {
         Incoming::unpack(packet)?;
-        objects::record(packet, context, |world, row| {
+        objects::record(packet, context.clone(), |world, row| {
             world.current_zone(row);
         })
-        .await
+        .await?;
+        avatar::advance(&mut *context.write().await)
     }
 }

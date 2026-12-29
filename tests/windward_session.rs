@@ -7,7 +7,7 @@ use std::time::Duration;
 use tentacli::client::prelude::*;
 use tentacli::plugins::games::windward::{
     Processors, WindwardPlugin,
-    config::{Config, Connection},
+    config::{Config, Connection, Mode},
     opcodes::{self, Opcode},
 };
 use tentacli::plugins::utils::recording::{RecordTo, Recorder, Settings, Worker};
@@ -55,6 +55,9 @@ async fn replay(path: &Path) -> Result<Vec<Packet>> {
 #[path = "../src/plugins/games/windward/fixtures.rs"]
 mod wire;
 
+#[path = "windward_session/player.rs"]
+mod player;
+
 struct Observer {
     ctx: Arc<RwLock<CtxMap>>,
     events: async_broadcast::Receiver<OrderedOutput>,
@@ -68,11 +71,17 @@ struct Observer {
 
 impl Observer {
     fn start(port: u16, zone: Option<i32>, path: &Path) -> Result<Self> {
+        Self::connect(port, zone, path, Mode::Spectator)
+    }
+
+    fn connect(port: u16, zone: Option<i32>, path: &Path, mode: Mode) -> Result<Self> {
         let config = Config {
             connection: Connection {
                 host: format!("127.0.0.1:{port}"),
                 name: "Tentacli".into(),
                 zone,
+                mode,
+                faction: None,
             },
         };
         let plugin = Arc::new(WindwardPlugin::new(config)?);
@@ -343,14 +352,14 @@ fn directory() -> Vec<u8> {
     wire::frame(Opcode::RESPONSE_CHANNEL_LIST, &body)
 }
 
-async fn login(socket: &mut TcpStream, ship_name: &str) -> Result<()> {
+async fn handshake(socket: &mut TcpStream, is_spectator: bool) -> Result<()> {
     use wire::*;
     let hello = read(socket, Opcode::REQUEST_ID).await?;
     let mut expected = Vec::new();
-    profile(&mut expected, 12, "Tentacli", true);
+    profile(&mut expected, 12, "Tentacli", is_spectator);
     assert_eq!(hello, expected);
     let mut response = 12i32.to_le_bytes().to_vec();
-    response.extend(2i32.to_le_bytes()); // ID assigned to the observer.
+    response.extend(2i32.to_le_bytes()); // ID assigned to Tentacli.
     response.extend(63800000000000i64.to_le_bytes());
     let id = frame(Opcode::RESPONSE_ID, &response);
     // Split a length prefix, then deliver the rest of the join as TCP bursts.
@@ -372,6 +381,12 @@ async fn login(socket: &mut TcpStream, ship_name: &str) -> Result<()> {
     let zone = read(socket, Opcode::REQUEST_JOIN_CHANNEL).await?;
     assert_eq!(zone[..4], 1075i32.to_le_bytes());
     assert_eq!(zone[4], 0); // No zone password.
+    Ok(())
+}
+
+async fn login(socket: &mut TcpStream, ship_name: &str) -> Result<()> {
+    use wire::*;
+    handshake(socket, true).await?;
     let mut level = Vec::new();
     text(&mut level, "3. Procedural");
     let saved = [

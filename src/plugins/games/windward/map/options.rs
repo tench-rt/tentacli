@@ -4,7 +4,12 @@ use serde::Serialize;
 
 use crate::client::SharedContext;
 use crate::client::prelude::*;
-use crate::plugins::games::windward::{calls, data::Data, objects};
+use crate::plugins::games::windward::{
+    avatar, calls,
+    data::{Data, child},
+    objects,
+    zone::MAP,
+};
 
 #[derive(BinRead, Serialize, FieldsMetadata)]
 struct Arguments {
@@ -22,10 +27,15 @@ impl PacketHandler for Handler {
         packet: &mut Packet,
         context: SharedContext,
     ) -> anyhow::Result<Vec<HandlerOutput>> {
-        calls::arguments::<Arguments>(packet, 1)?;
-        objects::record(packet, context, |world, row| {
+        let args = calls::arguments::<Arguments>(packet, 1)?;
+        objects::record(packet, context.clone(), |world, row| {
+            // GameConfig.OnOptions accepts this fallback only on the map.
+            if world.channel == Some(MAP) {
+                world.map_ships = child(&args.options.value, "ships").and_then(|v| v.as_bool());
+            }
             world.current_zone(row);
         })
-        .await
+        .await?;
+        avatar::advance(&mut *context.write().await)
     }
 }

@@ -219,6 +219,12 @@ opcodes! {
         pub const STATE: &'static str = "SetState";
         /// Update player away status
         pub const AFK: &'static str = "SetAFK";
+        /// Announce whether the player needs a spawn point
+        pub const READY_TO_RESPAWN: &'static str = "ReadyToRespawn";
+        /// Receive a spawn point from the zone host
+        pub const RESPAWN: &'static str = "Respawn";
+        /// Replace saved data on a zone or unit
+        pub const OBJECT_DATA: &'static str = "OnSetData";
         /// Synchronize player data for the current region
         pub const REGIONAL_DATA: &'static str = "OnSetR2";
         /// Refresh the player's combat and capture totals

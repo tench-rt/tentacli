@@ -7,6 +7,7 @@ mod ready;
 mod region;
 mod reward;
 mod start;
+mod state;
 mod types;
 mod war;
 mod war_end;
@@ -30,6 +31,7 @@ impl Processor for MapProcessor {
         Ok(match opcode {
             PacketOpcode::Text(name) => match name.as_str() {
                 Method::MAP => vec![Box::new(world_map::Handler)],
+                Method::OBJECT_DATA => vec![Box::new(state::Handler)],
                 Method::REGION => vec![Box::new(region::Handler)],
                 Method::OPTIONS => vec![Box::new(options::Handler)],
                 Method::MAP_LOCK => vec![Box::new(lock::Handler)],

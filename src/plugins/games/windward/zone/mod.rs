@@ -9,7 +9,7 @@ mod lock;
 mod types;
 
 pub(super) use directory::request_list;
-pub(super) use types::channel_info;
+pub(super) use types::{MAP, channel_info};
 
 use crate::client::prelude::*;
 use crate::plugins::games::windward::opcodes::Opcode;

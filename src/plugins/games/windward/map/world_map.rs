@@ -46,6 +46,7 @@ impl PacketHandler for Handler {
     ) -> anyhow::Result<Vec<HandlerOutput>> {
         let map = calls::arguments::<Arguments>(packet, 1)?;
         objects::record(packet, context, |world, row| {
+            world.seed = Some(map.seed.0);
             world.grid = map
                 .zones
                 .into_iter()

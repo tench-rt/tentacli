@@ -8,8 +8,10 @@ mod saved;
 mod target_saved;
 mod targeted;
 mod types;
+
+pub(super) use create::{request_player, request_ship};
 pub(super) use types::{
-    Byte, Flag, Float, Int, Long, Rotation, StringArg, UInt, Vector2, Vector3, arguments,
+    Byte, Flag, Float, Int, Long, Rotation, StringArg, UInt, Uid, Vector2, Vector3, arguments,
     create as spawn, position, target, uid, update,
 };
 

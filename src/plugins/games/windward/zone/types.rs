@@ -7,7 +7,7 @@ use crate::plugins::games::windward::fields::Text;
 
 // GlobalManager.OnNetworkConnect uses the special world-generation
 // channel. Other channels correspond to procedural regions or instances.
-pub(super) const MAP: i32 = 10000;
+pub(crate) const MAP: i32 = 10000;
 
 #[derive(BinRead, Serialize, FieldsMetadata)]
 pub(super) struct Channel {

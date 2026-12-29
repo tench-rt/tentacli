@@ -8,6 +8,7 @@ use super::types::{Channel, MAP, channel_info};
 use crate::client::SharedContext;
 use crate::client::prelude::*;
 use crate::plugins::games::windward::{
+    config::Mode,
     connection::{Live, Phase, reject},
     fields::Text,
     objects,
@@ -123,6 +124,14 @@ impl PacketHandler for Handler {
             live.phase = Phase::Map;
             return join(channels.swap_remove(index));
         }
+        if live.config.mode == Mode::Player {
+            channels.retain(|channel| channel.channel_id != MAP);
+            // A new server may advertise only the map. We already joined
+            // it and can observe it without creating an empty channel.
+            if on_map && channels.is_empty() && live.config.zone.is_none() {
+                return super::joined::finish(&mut ctx);
+            }
+        }
         if channels.is_empty() {
             return Ok(reject("no open Windward zones"));
         }
@@ -135,7 +144,7 @@ impl PacketHandler for Handler {
         }
 
         // Active regions first. In an empty one TNet assigns the first
-        // connection as host, but a spectator cannot simulate the world.
+        // connection as host. Tentacli does not simulate the world.
         channels.sort_by_key(|c| (c.channel_id == MAP, c.population == 0, c.channel_id));
         let labels = channels
             .iter()

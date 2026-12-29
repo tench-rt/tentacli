@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(feature = "replay")]
+use crate::plugins::games::windward::config::Mode;
 use crate::plugins::games::windward::{PLUGIN_LABEL, Processors, WindwardPlugin, fixtures::*};
 use crate::plugins::ui::tui::theme::MATCH_BG;
 use crate::plugins::utils::session;
@@ -54,6 +56,55 @@ async fn windward_spectator_activity_jumps_to_each_profile_flag() -> anyhow::Res
                 Some("data/children/0/value")
             );
             assert!(highlighted(&mut app, MATCH_BG).contains(byte));
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn windward_avatar_grant_and_ship_creation_highlight_their_own_fields() -> anyhow::Result<()>
+{
+    for replay in [false, true] {
+        let (mut app, ctx) = viewer().await?;
+        for packet in [
+            player(2, "Skipper"),
+            avatar(901, 2),
+            town(81, "Northport"),
+            ready(901, true),
+        ] {
+            feed(&mut app, &ctx, packet, replay).await?;
+        }
+        input(&mut app, KeyCode::Char('a')).await;
+        input(&mut app, KeyCode::End).await;
+        assert_eq!(app.json_navigator.activity_path(), Some("ready_to_respawn"));
+        assert!(highlighted(&mut app, MATCH_BG).contains("01"));
+
+        feed(&mut app, &ctx, respawn(1, 901, 12.5), replay).await?;
+        input(&mut app, KeyCode::End).await;
+        assert_eq!(app.json_navigator.activity_path(), Some("position/0"));
+        assert!(
+            highlighted(&mut app, MATCH_BG)
+                .replace(' ', "")
+                .contains("00004841")
+        );
+        // The name is derived from the creator. Only the ship UID is in
+        // the creation itself, even though its card is named "Skipper".
+        feed(&mut app, &ctx, ship(77, 2), replay).await?;
+        input(&mut app, KeyCode::End).await;
+        assert_eq!(app.json_navigator.activity_path(), Some("uid"));
+        let selection = highlighted(&mut app, MATCH_BG)
+            .to_ascii_uppercase()
+            .replace(' ', "");
+        assert!(selection.contains("4D000000"), "{selection:?}");
+        let source = Processors.object_source().unwrap();
+        let rows = (source.list)(&*ctx.read().await);
+        for kind in ["Player", "Ship"] {
+            assert_eq!(
+                rows.iter()
+                    .filter(|r| r.kind == kind && r.name == "Skipper")
+                    .count(),
+                1
+            );
         }
     }
     Ok(())
@@ -165,7 +216,13 @@ async fn windward_saved_and_live_positions_expand_as_one_movement_group() -> any
 }
 
 #[cfg(feature = "replay")]
-async fn check_ship(app: &mut App, id: u64, name: &str, rows: usize) -> anyhow::Result<()> {
+async fn check_ship(
+    app: &mut App,
+    id: u64,
+    name: &str,
+    rows: usize,
+    field: &str,
+) -> anyhow::Result<()> {
     input(app, KeyCode::Char('o')).await;
     for _ in 0..rows {
         if app
@@ -187,14 +244,14 @@ async fn check_ship(app: &mut App, id: u64, name: &str, rows: usize) -> anyhow::
     input(app, KeyCode::Char('a')).await;
     input(app, KeyCode::End).await;
     let count = app.log_viewer.history.count(1);
-    assert!(count >= 2);
+    assert!(count >= if field == "x" { 2 } else { 1 });
     for _ in 0..count {
-        if app.json_navigator.activity_path() == Some("x") {
+        if app.json_navigator.activity_path() == Some(field) {
             break;
         }
         input(app, KeyCode::Up).await;
     }
-    assert_eq!(app.json_navigator.activity_path(), Some("x"));
+    assert_eq!(app.json_navigator.activity_path(), Some(field));
     assert!(!highlighted(app, MATCH_BG).trim().is_empty());
     for key in [KeyCode::Right, KeyCode::Esc, KeyCode::Esc] {
         input(app, key).await;
@@ -210,6 +267,18 @@ async fn check_ship(app: &mut App, id: u64, name: &str, rows: usize) -> anyhow::
 #[tokio::test]
 #[ignore = "set WINDWARD_TEST_ZONE and WINDWARD_TEST_PORT for a loopback WWServer"]
 async fn windward_wwserver_live_and_recorded_tui() -> anyhow::Result<()> {
+    wwserver_tui(Mode::Spectator).await
+}
+
+#[cfg(feature = "replay")]
+#[tokio::test]
+#[ignore = "set WINDWARD_TEST_ZONE and WINDWARD_TEST_PORT for a loopback WWServer with a free dock"]
+async fn windward_wwserver_player_ship_live_and_recorded_tui() -> anyhow::Result<()> {
+    wwserver_tui(Mode::Player).await
+}
+
+#[cfg(feature = "replay")]
+async fn wwserver_tui(mode: Mode) -> anyhow::Result<()> {
     use crate::plugins::games::windward::config::{Config, Connection};
     use crate::plugins::utils::recording::{RecordTo, Recorder, Settings};
     use tokio::sync::mpsc;
@@ -223,6 +292,8 @@ async fn windward_wwserver_live_and_recorded_tui() -> anyhow::Result<()> {
             host: format!("127.0.0.1:{port}"),
             name: "Tentacli".into(),
             zone: Some(zone),
+            mode,
+            faction: None,
         },
     })?);
     let cancel = CancellationToken::new();
@@ -237,6 +308,7 @@ async fn windward_wwserver_live_and_recorded_tui() -> anyhow::Result<()> {
     let ctx = SharedContext::default();
     ctx.write().await.insert(recorder.clone());
     let mut live = app_with_context(ctx.clone()).await;
+    let profile = plugin.session_profile().unwrap();
     let mut target = PLUGIN_LABEL;
     let task = plugin.connect(rx, tx, packets, queue, output, cancel.clone(), ctx.clone());
     let mut ship = None;
@@ -250,13 +322,25 @@ async fn windward_wwserver_live_and_recorded_tui() -> anyhow::Result<()> {
                         if packet.metadata.packet_type != PacketType::Incoming {
                             continue;
                         }
-                        if packet.metadata.packet_name.ends_with("/ SHIP_MOVE") && ship.is_none() {
-                            let row: Value = serde_json::from_str(&packet.content.json)?;
-                            ship = row["object_id"].as_u64();
-                        }
-                        if packet.metadata.packet_name == "RESPONSE_JOIN_CHANNEL" {
-                            let row: Value = serde_json::from_str(&packet.content.json)?;
-                            complete = row["channel_id"] == zone;
+                        if mode == Mode::Player {
+                            if packet.metadata.packet_name.starts_with("RESPONSE_CREATE /") {
+                                let row: Value = serde_json::from_str(&packet.content.json)?;
+                                if row["kind"] == "Ship" && row["local"] == true {
+                                    ship = row["object_id"].as_u64();
+                                    complete = true;
+                                }
+                            }
+                        } else {
+                            if packet.metadata.packet_name.ends_with("/ SHIP_MOVE")
+                                && ship.is_none()
+                            {
+                                let row: Value = serde_json::from_str(&packet.content.json)?;
+                                ship = row["object_id"].as_u64();
+                            }
+                            if packet.metadata.packet_name == "RESPONSE_JOIN_CHANNEL" {
+                                let row: Value = serde_json::from_str(&packet.content.json)?;
+                                complete = row["channel_id"] == zone;
+                            }
                         }
                     }
                 }
@@ -278,10 +362,17 @@ async fn windward_wwserver_live_and_recorded_tui() -> anyhow::Result<()> {
     }
     let source = Processors.object_source().unwrap();
     let rows = (source.list)(&*ctx.read().await);
-    let id = ship.ok_or_else(|| anyhow::anyhow!("No saved ship movement"))?;
+    let id = ship.ok_or_else(|| anyhow::anyhow!("No matching Windward ship"))?;
     let card = (source.inspect)(&*ctx.read().await, id).unwrap();
     let name = card["name"].as_str().unwrap();
-    check_ship(&mut live, id, name, rows.len()).await?;
+    let field = if mode == Mode::Player {
+        assert_eq!(name, "Tentacli");
+        assert_eq!(card["prefab"], "Ships/Sloop");
+        "uid"
+    } else {
+        "x"
+    };
+    check_ship(&mut live, id, name, rows.len(), field).await?;
     cancel.cancel();
     timeout(Duration::from_secs(4), task).await???;
     recorder.finish(worker).await?;
@@ -291,11 +382,14 @@ async fn windward_wwserver_live_and_recorded_tui() -> anyhow::Result<()> {
     let mut reader = session::ten::Reader::open(std::fs::File::open(path)?)?;
     let mut processors = Processors.get_processors();
     for index in 0..reader.index().len() {
-        for record in reader
-            .read_block(index)?
-            .records()
-            .filter(|r| r.tag == session::INCOMING)
-        {
+        for record in reader.read_block(index)?.records() {
+            if record.tag == session::BEGIN {
+                let info = record.data.strip_prefix(b"windward\0").unwrap();
+                (profile.restore)(info, &mut *offline.write().await)?;
+            }
+            if record.tag != session::INCOMING {
+                continue;
+            }
             let mut packet = session::decode_incoming(record.data)?;
             for processor in &mut processors {
                 processor.process(&mut packet, offline.clone()).await?;
@@ -308,7 +402,7 @@ async fn windward_wwserver_live_and_recorded_tui() -> anyhow::Result<()> {
         (source.inspect)(&*offline.read().await, id),
         Some(card.clone())
     );
-    check_ship(&mut replay, id, name, rows.len()).await?;
+    check_ship(&mut replay, id, name, rows.len(), field).await?;
     assert_eq!(
         live.log_viewer.history.count(1),
         replay.log_viewer.history.count(1)

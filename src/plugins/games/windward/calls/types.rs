@@ -1,7 +1,7 @@
-use std::io::{Cursor, Read, Seek};
+use std::io::{Cursor, Read, Seek, Write};
 
 use anyhow::{Result, ensure};
-use binrw::{BinRead, BinResult, Endian};
+use binrw::{BinRead, BinResult, BinWrite, Endian};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -14,9 +14,13 @@ use crate::plugins::games::windward::{
 // TNObject.DecodeUID: the low byte of a LE UInt32 selects the remote
 // function. The remaining three bytes identify a channel-local TNObject.
 // Separate the spans so jumping to the UID never highlights the selector.
-#[derive(BinRead, Serialize)]
+#[derive(BinRead, BinWrite, Serialize)]
 #[serde(transparent)]
-pub(super) struct Uid(#[br(map=|b:[u8;3]| u32::from_le_bytes([b[0],b[1],b[2],0]))] u32);
+pub(crate) struct Uid(
+    #[br(map=|b:[u8;3]| u32::from_le_bytes([b[0],b[1],b[2],0]))]
+    #[bw(map=|n:&u32| {let [a,b,c,_]=n.to_le_bytes(); [a,b,c]})]
+    pub u32,
+);
 
 impl CalculateMetadata for Uid {
     fn calculate<'a>(&self, ctx: &'a mut MetadataContext) -> &'a mut MetadataContext {
@@ -29,6 +33,24 @@ impl CalculateMetadata for Uid {
 #[derive(Serialize)]
 #[serde(transparent)]
 pub(crate) struct Tagged<T, const TAG: u8>(pub T);
+
+impl<T, const TAG: u8> From<T> for Tagged<T, TAG> {
+    fn from(value: T) -> Self {
+        Self(value)
+    }
+}
+
+impl<T, const TAG: u8> BinWrite for Tagged<T, TAG>
+where
+    T: for<'a> BinWrite<Args<'a> = ()>,
+{
+    type Args<'a> = ();
+
+    fn write_options<W: Write + Seek>(&self, w: &mut W, _: Endian, _: ()) -> BinResult<()> {
+        TAG.write_le(w)?;
+        self.0.write_le(w)
+    }
+}
 
 impl<T, const TAG: u8> BinRead for Tagged<T, TAG>
 where
