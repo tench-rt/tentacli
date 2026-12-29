@@ -414,6 +414,12 @@ pub trait Processor: Send + Sync {
         Ok(())
     }
 
+    /// Restore client-side changes that the server never echoes to the sender.
+    /// Replay cannot send packets. Most protocols only need packet inspection.
+    fn replay_outgoing(&self, packet: &mut Packet, context: &mut CtxMap) -> anyhow::Result<()> {
+        self.inspect_outgoing(packet, context)
+    }
+
     fn get_handlers(
         &mut self,
         opcode: &PacketOpcode,

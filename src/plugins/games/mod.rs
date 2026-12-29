@@ -5,7 +5,8 @@
     feature = "mindustry",
     feature = "oa",
     feature = "terraria",
-    feature = "uo"
+    feature = "uo",
+    feature = "windward"
 ))]
 mod opcodes;
 
@@ -19,6 +20,8 @@ pub mod openarena;
 pub mod terraria;
 #[cfg(feature = "uo")]
 pub mod uo;
+#[cfg(feature = "windward")]
+pub mod windward;
 pub mod wow;
 
 /// Pick a real top-level field for an event without a dedicated projection.

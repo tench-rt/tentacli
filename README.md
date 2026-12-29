@@ -50,6 +50,12 @@ Tentacli is a Rust framework for exploring game network protocols. It connects d
       <td>TCP</td>
       <td><a href="src/plugins/games/terraria/connection.toml">One&nbsp;slot&nbsp;at&nbsp;spawn</a></td>
     </tr>
+    <tr>
+      <td><a href="src/plugins/games/windward/"><strong>Windward</strong></a></td>
+      <td>1706170&nbsp;/&nbsp;TNet&nbsp;12</td>
+      <td>TCP</td>
+      <td><a href="src/plugins/games/windward/connection.toml">Spectator or player</a></td>
+    </tr>
   </tbody>
 </table>
 
