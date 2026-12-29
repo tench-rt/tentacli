@@ -4,6 +4,7 @@
     feature = "barony",
     feature = "mindustry",
     feature = "oa",
+    feature = "terraria",
     feature = "uo"
 ))]
 mod opcodes;
@@ -14,6 +15,8 @@ pub mod barony;
 pub mod mindustry;
 #[cfg(feature = "oa")]
 pub mod openarena;
+#[cfg(feature = "terraria")]
+pub mod terraria;
 #[cfg(feature = "uo")]
 pub mod uo;
 pub mod wow;

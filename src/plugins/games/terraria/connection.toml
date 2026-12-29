@@ -1,0 +1,13 @@
+[connection]
+# Vanilla Terraria PC 1.4.6.2. Match the server address and TCP port.
+host = "127.0.0.1:7777"
+name = "Tentacli"
+# Prefer a private profile via TENTACLI_CONFIG_DIR for a password-protected server.
+password = ""
+# Enable only for Journey worlds. The server checks this before sending world data.
+journey = false
+
+[recording]
+# Include slot assignment, world identity and the initial section transfer.
+start_at = "PLAYER_INFO"
+exclude = []

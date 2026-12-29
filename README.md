@@ -1,10 +1,30 @@
 # Tentacli
 
-Tentacli is a plugin-based framework for exploring network protocols. It connects directly to one or more servers as a client and shows only its own traffic.
+Tentacli is a plugin-based framework for exploring network protocols. It connects directly to one or more servers as a client and shows its own traffic. Inspect decoded fields alongside the packet bytes that produced them.
 
-Inspect decoded fields alongside packet bytes in [**WoW WotLK**](src/plugins/games/wow/wotlk/PROTOCOL.md), [**Ultima Online Classic**](src/plugins/games/uo/PROTOCOL.md#connecting-to-a-shard), [**OpenArena**](src/plugins/games/openarena/PROTOCOL.md), [**Barony**](src/plugins/games/barony/README.md) or [**Mindustry**](src/plugins/games/mindustry/connection.toml). UO requires an unencrypted connection. OpenArena joins as a spectator. Barony uses one Direct-IP lobby slot.
+## Supported protocols
 
-For **Mindustry v8 build 160.9**, host a multiplayer map and run `cargo run --no-default-features --features mindustry,tui`. Tentacli connects to `127.0.0.1:6567` over TCP and UDP and occupies one player slot. It sends no player controls. Keep the generated `files/mindustry.id` private. Use `mindustry,tui,replay` to watch a saved session offline.
+| Game | Version or protocol | Transport | Cargo feature | How Tentacli joins |
+| --- | --- | --- | --- | --- |
+| [**WoW WotLK**](src/plugins/games/wow/wotlk/PROTOCOL.md) | 3.3.5a · build 12340 | TCP | [`wow-wotlk`](src/plugins/games/wow/wotlk/connection.toml) | Login server, then realm |
+| [**Ultima Online Classic**](src/plugins/games/uo/PROTOCOL.md#connecting-to-a-shard) | 7.0.115.0 | TCP | [`uo`](src/plugins/games/uo/connection.toml) | Unencrypted shard connection |
+| [**OpenArena**](src/plugins/games/openarena/PROTOCOL.md) | 71 · 68 (legacy) | UDP | [`oa`](src/plugins/games/openarena/connection.toml) | Spectator |
+| [**Barony**](src/plugins/games/barony/README.md) | v5.0.2 | UDP | [`barony`](src/plugins/games/barony/connection.toml) | One Direct-IP lobby slot |
+| [**Mindustry**](src/plugins/games/mindustry/) | v8 · build 160.9 | TCP + UDP | [`mindustry`](src/plugins/games/mindustry/connection.toml) | One player slot, no controls |
+| [**Terraria**](src/plugins/games/terraria/) | PC 1.4.6.2 · `Terraria329` | TCP | [`terraria`](src/plugins/games/terraria/connection.toml) | One player slot at spawn |
+
+Each feature links to its `connection.toml`. Set `host = "address:port"` under `[connection]`.
+
+**Terraria** uses a vanilla server and a separate player name. Set `journey = true` for Journey worlds.
+
+```sh
+cargo run --no-default-features --features terraria,tui -- --record session.ten
+cargo run --no-default-features --features terraria,tui,replay -- --replay session.ten
+```
+
+**Mindustry** requires a hosted map. Run `cargo run --no-default-features --features mindustry,tui` and keep `files/mindustry.id` private. Add `replay` for offline playback.
+
+## Inspecting a session
 
 ![Filtering packets by GUID and tracking an NPC in Tentacli's Object Viewer and Object Observer](https://github.com/user-attachments/assets/75445232-e7ce-4ebf-b109-a9a29fc2fffe)
 

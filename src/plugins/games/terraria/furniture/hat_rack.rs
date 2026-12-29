@@ -1,0 +1,41 @@
+use async_trait::async_trait;
+use binrw::BinRead;
+use serde::Serialize;
+
+use crate::client::SharedContext;
+use crate::client::prelude::*;
+use crate::plugins::games::terraria::catalog;
+use crate::plugins::games::terraria::objects::{self, Key};
+
+#[derive(Packet, BinRead, Serialize, FieldsMetadata)]
+#[br(little)]
+struct Incoming {
+    // The low two slots hold hats. Slots 2 and 3 hold their dyes.
+    player_slot: u8,
+    entity_id: i32,
+    slot: u8,
+    item_type: i16,
+    stack: u16,
+    prefix: u8,
+}
+
+pub(super) struct Handler;
+
+#[async_trait]
+impl PacketHandler for Handler {
+    async fn handle(
+        &mut self,
+        packet: &mut Packet,
+        context: SharedContext,
+    ) -> anyhow::Result<Vec<HandlerOutput>> {
+        let incoming = Incoming::unpack(packet)?;
+        objects::record(packet, context, |world, row| {
+            world.participant(Key::Player(incoming.player_slot), row);
+            if incoming.item_type != 0 {
+                row["item_name"] = catalog::item(incoming.item_type).into();
+            }
+            world.update(Key::Entity(incoming.entity_id), row);
+        })
+        .await
+    }
+}
