@@ -23,6 +23,7 @@ mod save;
     test,
     any(
         feature = "barony",
+        feature = "cs16",
         feature = "mindustry",
         feature = "terraria",
         feature = "uo",
@@ -443,6 +444,7 @@ impl App {
         test,
         any(
             feature = "barony",
+            feature = "cs16",
             feature = "mindustry",
             feature = "terraria",
             feature = "uo",

@@ -72,6 +72,15 @@ cfg_if! {
 }
 
 cfg_if! {
+    if #[cfg(feature = "cs16")] {
+        use crate::plugins::games::cs16;
+
+        register_plugin!(cs16::Cs16Plugin, dyn NetworkPlugin);
+        register_plugin!(cs16::Processors, dyn ProcessorPlugin);
+    }
+}
+
+cfg_if! {
     if #[cfg(feature = "mindustry")] {
         use crate::plugins::games::mindustry;
 
@@ -343,6 +352,7 @@ impl Client {
         println!("  - tui        : {}", cfg!(feature = "tui"));
         println!("  - dbg-ui     : {}", cfg!(feature = "dbg-ui"));
         println!("  - barony     : {}", cfg!(feature = "barony"));
+        println!("  - cs16       : {}", cfg!(feature = "cs16"));
         println!("  - mindustry  : {}", cfg!(feature = "mindustry"));
         println!("  - oa         : {}", cfg!(feature = "oa"));
         println!("  - terraria   : {}", cfg!(feature = "terraria"));

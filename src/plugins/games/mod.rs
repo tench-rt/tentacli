@@ -2,6 +2,7 @@
 
 #[cfg(any(
     feature = "barony",
+    feature = "cs16",
     feature = "mindustry",
     feature = "oa",
     feature = "terraria",
@@ -11,6 +12,8 @@ mod opcodes;
 
 #[cfg(feature = "barony")]
 pub mod barony;
+#[cfg(feature = "cs16")]
+pub mod cs16;
 #[cfg(feature = "mindustry")]
 pub mod mindustry;
 #[cfg(feature = "oa")]

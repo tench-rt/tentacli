@@ -5,6 +5,18 @@ use super::*;
 ))]
 use crate::plugins::games::barony as game;
 #[cfg(all(
+    feature = "cs16",
+    not(any(
+        feature = "uo",
+        feature = "wow-wotlk",
+        feature = "oa",
+        feature = "barony",
+        feature = "mindustry",
+        feature = "terraria"
+    ))
+))]
+use crate::plugins::games::cs16 as game;
+#[cfg(all(
     feature = "mindustry",
     not(any(
         feature = "uo",
@@ -42,6 +54,8 @@ use serde_json::{Value, json};
 mod activity;
 #[cfg(feature = "barony")]
 mod barony;
+#[cfg(feature = "cs16")]
+mod cs16;
 #[cfg(any(feature = "wow-wotlk", feature = "uo"))]
 mod game_activity;
 mod help;
@@ -61,7 +75,12 @@ fn id_field() -> &'static str {
         "guid"
     } else if cfg!(feature = "oa") {
         "entity_id"
-    } else if cfg!(any(feature = "mindustry", feature = "terraria")) && !cfg!(feature = "barony") {
+    } else if cfg!(any(
+        feature = "mindustry",
+        feature = "terraria",
+        feature = "cs16"
+    )) && !cfg!(feature = "barony")
+    {
         "object_id"
     } else {
         "uid"

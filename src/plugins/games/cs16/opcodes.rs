@@ -1,0 +1,95 @@
+// LinkUserMessages in ReGameDLL_CS client.cpp registers names, not stable
+// numeric IDs. Match only the names the current server actually announced.
+pub use super::goldsrc::opcodes::{Client, Connectionless, Service};
+use crate::plugins::games::opcodes::opcodes;
+
+opcodes! {
+    pub struct UserMessage(&str) {
+        pub const CUR_WEAPON: &'static str = "CurWeapon";
+        pub const GEIGER: &'static str = "Geiger";
+        pub const FLASHLIGHT: &'static str = "Flashlight";
+        pub const FLASH_BAT: &'static str = "FlashBat";
+        pub const HEALTH: &'static str = "Health";
+        pub const DAMAGE: &'static str = "Damage";
+        pub const BATTERY: &'static str = "Battery";
+        pub const TRAIN: &'static str = "Train";
+        pub const HUD_TEXT_PRO: &'static str = "HudTextPro";
+        pub const HUD_TEXT: &'static str = "HudText";
+        pub const SAY_TEXT: &'static str = "SayText";
+        pub const TEXT_MSG: &'static str = "TextMsg";
+        pub const WEAPON_LIST: &'static str = "WeaponList";
+        pub const RESET_HUD: &'static str = "ResetHUD";
+        pub const INIT_HUD: &'static str = "InitHUD";
+        pub const VIEW_MODE: &'static str = "ViewMode";
+        pub const GAME_TITLE: &'static str = "GameTitle";
+        pub const DEATH_MSG: &'static str = "DeathMsg";
+        pub const SCORE_ATTRIB: &'static str = "ScoreAttrib";
+        pub const SCORE_INFO: &'static str = "ScoreInfo";
+        pub const TEAM_INFO: &'static str = "TeamInfo";
+        pub const TEAM_SCORE: &'static str = "TeamScore";
+        pub const GAME_MODE: &'static str = "GameMode";
+        pub const MOTD: &'static str = "MOTD";
+        pub const SERVER_NAME: &'static str = "ServerName";
+        pub const AMMO_PICKUP: &'static str = "AmmoPickup";
+        pub const WEAP_PICKUP: &'static str = "WeapPickup";
+        pub const ITEM_PICKUP: &'static str = "ItemPickup";
+        pub const HIDE_WEAPON: &'static str = "HideWeapon";
+        pub const SET_FOV: &'static str = "SetFOV";
+        pub const SHOW_MENU: &'static str = "ShowMenu";
+        pub const SCREEN_SHAKE: &'static str = "ScreenShake";
+        pub const SCREEN_FADE: &'static str = "ScreenFade";
+        pub const AMMO_X: &'static str = "AmmoX";
+        pub const SEND_AUDIO: &'static str = "SendAudio";
+        pub const ROUND_TIME: &'static str = "RoundTime";
+        pub const MONEY: &'static str = "Money";
+        pub const ARMOR_TYPE: &'static str = "ArmorType";
+        pub const BLINK_ACCT: &'static str = "BlinkAcct";
+        pub const STATUS_VALUE: &'static str = "StatusValue";
+        pub const STATUS_TEXT: &'static str = "StatusText";
+        pub const STATUS_ICON: &'static str = "StatusIcon";
+        pub const BAR_TIME: &'static str = "BarTime";
+        pub const RELOAD_SOUND: &'static str = "ReloadSound";
+        pub const CROSSHAIR: &'static str = "Crosshair";
+        pub const NVGTOGGLE: &'static str = "NVGToggle";
+        pub const RADAR: &'static str = "Radar";
+        pub const SPECTATOR: &'static str = "Spectator";
+        pub const VGUIMENU: &'static str = "VGUIMenu";
+        pub const TUTOR_TEXT: &'static str = "TutorText";
+        pub const TUTOR_LINE: &'static str = "TutorLine";
+        pub const TUTOR_STATE: &'static str = "TutorState";
+        pub const TUTOR_CLOSE: &'static str = "TutorClose";
+        pub const ALLOW_SPEC: &'static str = "AllowSpec";
+        pub const BOMB_DROP: &'static str = "BombDrop";
+        pub const BOMB_PICKUP: &'static str = "BombPickup";
+        pub const CL_CORPSE: &'static str = "ClCorpse";
+        pub const HOSTAGE_POS: &'static str = "HostagePos";
+        pub const HOSTAGE_K: &'static str = "HostageK";
+        pub const HLTV: &'static str = "HLTV";
+        pub const SPEC_HEALTH: &'static str = "SpecHealth";
+        pub const FORCE_CAM: &'static str = "ForceCam";
+        pub const ADSTOP: &'static str = "ADStop";
+        pub const RECEIVE_W: &'static str = "ReceiveW";
+        pub const CZCAREER: &'static str = "CZCareer";
+        pub const CZCAREER_HUD: &'static str = "CZCareerHUD";
+        pub const SHADOW_IDX: &'static str = "ShadowIdx";
+        pub const TASK_TIME: &'static str = "TaskTime";
+        pub const SCENARIO: &'static str = "Scenario";
+        pub const BOT_VOICE: &'static str = "BotVoice";
+        pub const BUY_CLOSE: &'static str = "BuyClose";
+        pub const SPEC_HEALTH2: &'static str = "SpecHealth2";
+        pub const BAR_TIME2: &'static str = "BarTime2";
+        pub const ITEM_STATUS: &'static str = "ItemStatus";
+        pub const LOCATION: &'static str = "Location";
+        pub const BOT_PROGRESS: &'static str = "BotProgress";
+        pub const BRASS: &'static str = "Brass";
+        pub const FOG: &'static str = "Fog";
+        pub const SHOW_TIMER: &'static str = "ShowTimer";
+        pub const HUD_TEXT_ARGS: &'static str = "HudTextArgs";
+        pub const ACCOUNT: &'static str = "Account";
+        pub const HEALTH_INFO: &'static str = "HealthInfo";
+        pub const LOGO: &'static str = "Logo";
+        // Registered by the shared voice manager after LinkUserMessages.
+        pub const REQ_STATE: &'static str = "ReqState";
+        pub const VOICE_MASK: &'static str = "VoiceMask";
+    }
+}
