@@ -43,12 +43,14 @@ impl Pak {
         for index in 0..archive.len() {
             let entry = archive.by_index_raw(index)?;
             if entry.size() > 0 {
-                if entry.name().eq_ignore_ascii_case(map_name) {
+                // PK3 lookups fold ASCII case without decoding unrelated entry names.
+                let name = entry.name_raw();
+                if name.eq_ignore_ascii_case(map_name.as_bytes()) {
                     map = Some((path.to_owned(), index));
                 }
                 header.extend(entry.crc32().to_le_bytes());
-                cgame |= entry.name().eq_ignore_ascii_case("vm/cgame.qvm");
-                ui |= entry.name().eq_ignore_ascii_case("vm/ui.qvm");
+                cgame |= name.eq_ignore_ascii_case(b"vm/cgame.qvm");
+                ui |= name.eq_ignore_ascii_case(b"vm/ui.qvm");
             }
         }
         Ok(Self {
@@ -245,7 +247,7 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let path = temp.path().join("client.PK3");
         let mut archive = ZipWriter::new(File::create(&path)?);
-        for name in ["vm/cgame.qvm", "vm/ui.qvm", "maps/test.bsp"] {
+        for name in ["VM/CgAmE.QVM", "vm/UI.qvm", "Maps/TEST.bsp"] {
             archive.start_file(name, SimpleFileOptions::default())?;
             archive.write_all(name.as_bytes())?;
         }
