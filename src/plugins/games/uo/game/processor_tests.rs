@@ -106,19 +106,43 @@ async fn version_query_before_relay_is_inspected_without_sending_a_game_reply() 
 
 #[test]
 fn unrelated_processors_ignore_each_others_packets() {
-    for (handler, own, other) in [
+    let ctx = CtxMap::default();
+    let routes: [(&mut dyn Processor, u8, u8); 5] = [
         (
-            movement::handler as fn(u8) -> Option<processors::Decode>,
+            &mut movement::MovementProcessor,
             Opcode::MOVE_ACK,
             Opcode::DAMAGE,
         ),
-        (combat::handler, Opcode::DAMAGE, Opcode::MOBILE_UPDATE),
-        (mobile::handler, Opcode::MOBILE_UPDATE, Opcode::WORLD_ITEM),
-        (item::handler, Opcode::WORLD_ITEM, Opcode::ASCII_MESSAGE),
-        (chat::handler, Opcode::ASCII_MESSAGE, Opcode::MOVE_ACK),
-    ] {
-        assert!(handler(own).is_some());
-        assert!(handler(other).is_none());
+        (
+            &mut combat::CombatProcessor,
+            Opcode::DAMAGE,
+            Opcode::MOBILE_UPDATE,
+        ),
+        (
+            &mut mobile::MobileProcessor,
+            Opcode::MOBILE_UPDATE,
+            Opcode::WORLD_ITEM,
+        ),
+        (
+            &mut item::ItemProcessor,
+            Opcode::WORLD_ITEM,
+            Opcode::ASCII_MESSAGE,
+        ),
+        (
+            &mut chat::ChatProcessor,
+            Opcode::ASCII_MESSAGE,
+            Opcode::MOVE_ACK,
+        ),
+    ];
+    for (processor, own, other) in routes {
+        let mut count = |opcode| {
+            processor
+                .get_handlers(&PacketOpcode::U8(opcode), &ctx)
+                .unwrap()
+                .len()
+        };
+        assert_eq!(count(own), 1);
+        assert_eq!(count(other), 0);
     }
 }
 

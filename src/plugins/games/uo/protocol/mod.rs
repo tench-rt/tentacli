@@ -16,14 +16,6 @@ pub(super) use fields::{Fields, Text};
 // Consecutive named fields in wire order. Conditional sections, strings and
 // nested records use the same cursor so the TUI can highlight their byte ranges.
 macro_rules! layout {
-    // As a handler, a fixed layout reads one server payload. Nested records use
-    // the cursor form below so every field keeps its offset in the same body.
-    ($first:ident: $($fields:tt)+) => {
-        |packet, _| $crate::plugins::games::uo::protocol::read(packet, |f, _| {
-            $crate::plugins::games::uo::protocol::layout!(f, $first: $($fields)+);
-            Ok(())
-        })
-    };
     ($f:ident, $($name:ident: $method:ident $(($($arg:expr),*))?),+ $(,)?) => {{
         $($f.$method(stringify!($name) $(, $($arg),*)?)?;)+
     }};
@@ -31,13 +23,7 @@ macro_rules! layout {
 
 pub(super) use layout;
 
-mod commands;
-pub(super) mod dialogs;
 mod fields;
-pub(super) mod items;
-mod legacy;
-pub(super) mod messages;
-mod requests;
 
 /// Inspect exactly one packet. The caller supplies the direction because the
 /// client and server reuse IDs such as 0x22, 0x3A and 0xD6 for different layouts.
@@ -173,64 +159,8 @@ fn inspect_fields(
 }
 
 fn process(f: &mut Fields, opcode: u8, outgoing: bool, config: &Config) -> Result<bool> {
-    if outgoing && requests::inspect(f, opcode, config)? {
+    if outgoing && game::request_fields(f, opcode, config)? {
         return Ok(true);
     }
-    match opcode {
-        Opcode::FOLLOW => layout!(f, target: u32, follower: u32),
-        Opcode::DEATH_STATUS => layout!(f, action: u8),
-        Opcode::UNKNOWN_32 => layout!(f, unknown: u8),
-        Opcode::MAP_DATA => layout!(f, serial: u32, action: u8, pin: u8, x: u16, y: u16),
-        Opcode::TARGET => {
-            layout!(
-                f,
-                kind: u8,
-                cursor: u32,
-                flags: u8,
-                serial: u32,
-                x: u16,
-                y: u16,
-                reserved: u8,
-                z: i8,
-                graphic: u16
-            )
-        }
-        Opcode::TRADE => items::trade(f)?,
-        Opcode::DYE => {
-            layout!(f, serial: u32);
-            if outgoing {
-                layout!(f, graphic: u16, hue: hue);
-            } else {
-                layout!(f, hue: u16, graphic: u16);
-            }
-        }
-        Opcode::BOOK_DATA => dialogs::book_pages(f)?,
-        Opcode::OPEN_BOOK | Opcode::OPEN_BOOK_NEW => dialogs::book(f, opcode)?,
-        Opcode::BULLETIN_BOARD => messages::bulletin(f, outgoing)?,
-        Opcode::ASCII_PROMPT | Opcode::UNICODE_PROMPT => messages::prompt(f, opcode)?,
-        Opcode::CHARACTER_PROFILE => messages::profile(f, outgoing)?,
-        Opcode::ACCOUNT_ID => layout!(f, account: u32, value: u32),
-        Opcode::ASSIST_VERSION => commands::assist_version(f, outgoing)?,
-        Opcode::VIEW_RANGE => layout!(f, range: u8),
-        Opcode::TRIP_TIME | Opcode::USER_TRIP_TIME => {
-            f.alias("ticks_ms", "ticks");
-            layout!(f, sequence: u8, ticks_ms: u32);
-        }
-        Opcode::CONFIGURATION_FILE => layout!(f, file_type: u8, data: tail),
-        Opcode::EXTENDED_COMMAND => commands::extended(f, outgoing)?,
-        Opcode::ENCODED_COMMAND => commands::encoded(f)?,
-        Opcode::KRRIOS => commands::krrios(f, outgoing)?,
-        Opcode::MAHJONG => dialogs::mahjong(f)?,
-        // The request's clock source is unspecified. Shards can use different
-        // epochs for the three millisecond counters in the response.
-        Opcode::TIME_SYNC_REQUEST => layout!(f, client_time: u64),
-        Opcode::TIME_SYNC_RESPONSE => {
-            f.alias("client_time_ms", "client_time");
-            f.alias("server_receive_time_ms", "server_receive_time");
-            f.alias("server_send_time_ms", "server_send_time");
-            layout!(f, client_time_ms: u64, server_receive_time_ms: u64, server_send_time_ms: u64)
-        }
-        _ => return legacy::inspect(f, opcode),
-    }
-    Ok(true)
+    game::shared_fields(f, opcode, outgoing)
 }

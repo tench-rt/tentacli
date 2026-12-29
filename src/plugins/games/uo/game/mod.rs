@@ -9,31 +9,32 @@ mod books;
 mod character;
 mod chat;
 mod combat;
-mod create_character;
+mod compression;
 mod dialog;
 mod editing;
 mod effects;
 mod environment;
 mod extension;
-mod game_login;
 mod init;
 mod item;
 mod map;
 mod mobile;
 mod movement;
-mod ping;
 #[cfg(test)]
 mod processor_tests;
 mod processors;
 mod requests;
 mod resource;
-mod select_character;
 mod session;
 mod skills;
 mod sound;
 mod support;
 mod timing;
 mod trade;
+mod types;
+
+pub(super) use processors::shared_fields;
+pub(super) use requests::request_fields;
 
 use crate::client::prelude::*;
 use crate::plugins::games::uo::config::Config;
@@ -50,22 +51,21 @@ pub(super) fn passive_processors() -> Vec<Box<dyn Processor>> {
 }
 
 pub(super) fn inspect(packet: &mut Packet, config: &Config) -> anyhow::Result<()> {
-    use crate::plugins::games::uo::opcodes::Opcode;
-    match u8::try_from(&packet.metadata.opcode)? {
-        Opcode::CHARACTER_LIST => {
-            select_character::read_list(packet, config.game.version)?;
-        }
-        Opcode::SUPPORTED_FEATURES if packet.content.body.len() == 2 => {
-            init::LegacyFeatures::unpack(packet)?;
-        }
-        Opcode::SUPPORTED_FEATURES => {
-            init::Features::unpack(packet)?;
-        }
-        Opcode::CLIENT_VERSION => return init::inspect_version(packet),
-        Opcode::LOGOUT_ACK => return init::inspect_logout(packet),
-        _ => return processors::inspect(packet, config),
+    if !init::inspect(packet, config)? {
+        processors::inspect(packet, config)?;
     }
     Ok(())
+}
+
+// The other server can repeat login metadata. Preserve the same field ranges
+// without executing the actions reserved for the active connection.
+pub(super) async fn preview(
+    packet: &mut Packet,
+    context: crate::client::SharedContext,
+) -> anyhow::Result<Vec<HandlerOutput>> {
+    let config = Config::shared(&*context.read().await)?.clone();
+    super::protocol::inspect_incoming(packet, &config)?;
+    processors::observe(packet, context, &config).await
 }
 
 pub const PLUGIN_LABEL: &str = "uo-game";
@@ -208,7 +208,7 @@ impl NetworkPlugin for GamePlugin {
             config.common.ping_interval_secs
         };
 
-        ping::start(
+        timing::start(
             interval,
             packet_tx,
             broadcast_tx,
@@ -219,7 +219,7 @@ impl NetworkPlugin for GamePlugin {
     }
 
     fn get_builders(&self) -> Vec<Box<dyn OutputBuilder>> {
-        vec![Box::new(game_login::Builder)]
+        vec![Box::new(init::Builder)]
     }
 
     fn get_reader(&self) -> Box<dyn BytesRead> {

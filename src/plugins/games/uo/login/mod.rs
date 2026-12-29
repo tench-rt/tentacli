@@ -11,8 +11,11 @@ use crate::plugins::games::uo::network::{PacketReader, PacketSerializer};
 use crate::plugins::games::uo::opcodes::Opcode;
 
 mod account_login;
+mod login_reject;
+mod popup_message;
 mod select_server;
 mod server_relay;
+mod types;
 
 pub const PLUGIN_LABEL: &str = "uo-login";
 
@@ -122,7 +125,7 @@ pub(super) fn inspect(packet: &mut Packet) -> anyhow::Result<bool> {
             server_relay::unpack(packet)?;
         }
         Opcode::LOGIN_REJECT | Opcode::POPUP_MESSAGE => {
-            super::LoginResponse::unpack(packet)?;
+            types::LoginResponse::unpack(packet)?;
         }
         _ => return Ok(false),
     }
@@ -137,11 +140,18 @@ impl Processor for AuthProcessor {
         opcode: &PacketOpcode,
         _: &CtxMap,
     ) -> anyhow::Result<Vec<Box<dyn PacketHandler>>> {
-        Ok(match u8::try_from(opcode)? {
-            Opcode::SERVER_LIST => vec![Box::new(select_server::Handler)],
-            Opcode::SERVER_RELAY => vec![Box::new(server_relay::Handler)],
-            Opcode::LOGIN_REJECT | Opcode::POPUP_MESSAGE => vec![Box::new(super::LoginMessage)],
-            _ => vec![],
-        })
+        Ok(handlers(u8::try_from(opcode)?, false))
+    }
+}
+
+// A relay or server list arriving on the game socket must be inspected
+// and redacted without selecting a shard or opening another connection.
+pub(super) fn handlers(opcode: u8, preview: bool) -> Vec<Box<dyn PacketHandler>> {
+    match opcode {
+        Opcode::SERVER_LIST => vec![Box::new(select_server::Handler { preview })],
+        Opcode::SERVER_RELAY => vec![Box::new(server_relay::Handler { preview })],
+        Opcode::LOGIN_REJECT => vec![Box::new(login_reject::Handler)],
+        Opcode::POPUP_MESSAGE => vec![Box::new(popup_message::Handler)],
+        _ => vec![],
     }
 }

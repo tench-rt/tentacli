@@ -1,30 +1,38 @@
-use async_trait::async_trait;
-use binrw::{BinRead, BinWrite};
-use serde::Serialize;
-use std::collections::{BTreeMap, hash_map::RandomState};
-use std::hash::BuildHasher;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
-use tokio::sync::RwLock;
-
-use super::decode::Decode;
-use super::delivery;
-use super::fields::PaddedText;
-use super::frame;
-use super::network::PacketSerializer;
-use super::opcodes::Opcode;
-use crate::client::prelude::*;
-
+mod character;
+mod disconnect;
+mod game_pause;
 mod hello;
 mod join;
+mod kick;
+mod lock;
+mod mods;
+mod pause;
+mod ready;
+mod rules;
 mod start;
+mod types;
+
+pub(super) use join::JOIN_BODY;
+pub(super) use types::Slot;
 
 #[cfg(test)]
 mod tests;
 
+use async_trait::async_trait;
+use std::collections::{BTreeMap, hash_map::RandomState};
+use std::hash::BuildHasher;
+use std::time::{Duration, Instant};
+
+use super::delivery;
+use super::frame;
+use super::heartbeat::keep_alive;
+use super::network::PacketSerializer;
+use super::opcodes::Opcode;
+use crate::client::SharedContext;
+use crate::client::prelude::*;
+
 // The standard v5.0.2 build has four slots. Slot 0 belongs to the host.
 pub(super) const LOBBY_SLOTS: usize = 4;
-pub(super) use join::JOIN_BODY;
 
 // Local observer policy. The host does not negotiate retransmission intervals.
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(1);
@@ -35,7 +43,7 @@ const CLOSE_DELAY: Duration = Duration::from_millis(300);
 
 #[async_trait]
 impl OutputBuilder for super::BaronyPlugin {
-    async fn build(&mut self, context: Arc<RwLock<CtxMap>>) -> anyhow::Result<Vec<HandlerOutput>> {
+    async fn build(&mut self, context: SharedContext) -> anyhow::Result<Vec<HandlerOutput>> {
         let config = self.config()?;
         let packet = join::request(config)?;
         context.write().await.insert(Session::new(Instant::now()));
@@ -63,18 +71,17 @@ impl Processor for LobbyProcessor {
         };
         Ok(match tag {
             Opcode::HELO => vec![Box::new(hello::Handler)],
-            Opcode::JOIN => vec![Box::new(Decode(|p| join::Incoming::unpack(p).map(drop)))],
+            Opcode::JOIN => vec![Box::new(join::Handler)],
             Opcode::STRT | Opcode::RSTR => vec![Box::new(start::Handler)],
-            Opcode::KICK => vec![Box::new(Leave::Kicked)],
-            Opcode::DISC => vec![Box::new(Leave::Disconnected)],
-            Opcode::REDY => vec![Box::new(Decode(|p| ReadyStatus::unpack(p).map(drop)))],
-            Opcode::LOCK => vec![Box::new(Decode(|p| Lock::unpack(p).map(drop)))],
-            Opcode::PLYR => vec![Box::new(Decode(|p| Character::unpack(p).map(drop)))],
-            Opcode::SVFL => vec![Box::new(Decode(|p| Rules::unpack(p).map(drop)))],
-            Opcode::MODS => vec![Box::new(Decode(|p| Mods::unpack(p).map(drop)))],
-            Opcode::PAUS | Opcode::UNPS | Opcode::GPPU => {
-                vec![Box::new(Decode(|p| Slot::unpack(p).map(drop)))]
-            }
+            Opcode::KICK => vec![Box::new(kick::Handler)],
+            Opcode::DISC => vec![Box::new(disconnect::Handler)],
+            Opcode::REDY => vec![Box::new(ready::Handler)],
+            Opcode::LOCK => vec![Box::new(lock::Handler)],
+            Opcode::PLYR => vec![Box::new(character::Handler)],
+            Opcode::SVFL => vec![Box::new(rules::Handler)],
+            Opcode::MODS => vec![Box::new(mods::Handler)],
+            Opcode::PAUS | Opcode::UNPS => vec![Box::new(pause::Handler)],
+            Opcode::GPPU => vec![Box::new(game_pause::Handler)],
             _ => vec![],
         })
     }
@@ -83,14 +90,14 @@ impl Processor for LobbyProcessor {
         let Some(tag) = frame::tag(&packet.metadata.opcode) else {
             return Ok(());
         };
-        let decode = Decode(match tag {
-            Opcode::JOIN => join::inspect,
-            Opcode::REDY => |p| ReadyStatus::unpack(p).map(drop),
-            Opcode::PLYR => |p| Character::unpack(p).map(drop),
-            Opcode::PAUS | Opcode::UNPS | Opcode::DISC => |p| Slot::unpack(p).map(drop),
-            _ => return Ok(()),
-        });
-        decode.apply(packet)
+        match tag {
+            Opcode::JOIN => join::inspect(packet),
+            Opcode::DISC => disconnect::inspect(packet),
+            Opcode::REDY => ready::inspect(packet),
+            Opcode::PLYR => character::inspect(packet),
+            Opcode::PAUS | Opcode::UNPS => pause::inspect(packet),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -191,7 +198,7 @@ impl Session {
             }
         }
         if now >= self.next_keepalive {
-            packets.push(self.safe(KeepAlive { player }.pack()?, now)?);
+            packets.push(self.safe(keep_alive(player)?, now)?);
             self.next_keepalive = now + KEEPALIVE_INTERVAL;
         }
         let mut outputs = vec![];
@@ -208,103 +215,11 @@ impl Session {
         let player = self.player()?;
         // Closing the socket leaves no opportunity to retransmit DISC.
         let packet = delivery::wrap(
-            Disconnect { player }.pack().ok()?,
+            disconnect::request(player).ok()?,
             player,
             self.next_sequence,
         )
         .ok()?;
         PacketSerializer.serialize(&packet, &CtxMap::new()).ok()
     }
-}
-
-enum Leave {
-    Kicked,
-    Disconnected,
-}
-
-#[async_trait]
-impl PacketHandler for Leave {
-    async fn handle(
-        &mut self,
-        packet: &mut Packet,
-        context: Arc<RwLock<CtxMap>>,
-    ) -> anyhow::Result<Vec<HandlerOutput>> {
-        let reason = match self {
-            Self::Kicked if frame::unpack(packet, Kick::unpack)?.is_some() => {
-                "Barony host kicked the observer"
-            }
-            Self::Disconnected
-                if frame::unpack(packet, Slot::unpack)?.is_some_and(|p| p.player == 0) =>
-            {
-                "Barony host disconnected"
-            }
-            _ => return Ok(vec![]),
-        };
-        if let Some(session) = context.write().await.get_mut::<Session>() {
-            session.close(reason.into());
-        }
-        Ok(vec![])
-    }
-}
-
-#[derive(Packet, BinRead, Serialize, FieldsMetadata)]
-#[br(big)]
-struct Kick {}
-
-#[derive(Packet, BinRead, Serialize, FieldsMetadata)]
-#[br(big)]
-pub(super) struct Slot {
-    player: u8,
-}
-
-#[derive(Packet, BinRead, Serialize, FieldsMetadata)]
-#[br(big)]
-struct ReadyStatus {
-    player: u8,
-    ready: u8,
-}
-
-#[derive(Packet, BinRead, Serialize, FieldsMetadata)]
-#[br(big)]
-struct Lock {
-    player: u8,
-    locked: u8,
-}
-
-#[derive(Packet, BinRead, Serialize, FieldsMetadata)]
-#[br(big)]
-struct Character {
-    player: u8,
-    name: PaddedText<32>,
-    class: u32,
-    sex: u32,
-    race_and_appearance: u32,
-}
-
-#[derive(Packet, BinRead, Serialize, FieldsMetadata)]
-#[br(big)]
-struct Rules {
-    server_flags: u32,
-}
-
-#[derive(Packet, BinRead, Serialize, FieldsMetadata)]
-#[br(big)]
-struct Mods {
-    flag: u8,
-}
-
-#[derive(Packet, BinWrite, Serialize, FieldsMetadata)]
-#[name(KPAL)]
-#[opcode(Text(Opcode::KPAL.into()))]
-#[bw(big)]
-struct KeepAlive {
-    player: u8,
-}
-
-#[derive(Packet, BinWrite, Serialize, FieldsMetadata)]
-#[name(DISC)]
-#[opcode(Text(Opcode::DISC.into()))]
-#[bw(big)]
-struct Disconnect {
-    player: u8,
 }

@@ -15,7 +15,9 @@ use crate::plugins::games::uo::opcodes::Opcode;
 #[opcode(U8(Opcode::LOGIN_SEED))]
 #[bw(big)]
 struct LoginSeed {
+    // Client IPv4 word used in the initial 0xEF greeting from version 6.0.4.0 onward.
     seed: u32,
+    // Major, minor, build and revision. Each part occupies a full big-endian word.
     version: [u32; 4],
 }
 
@@ -24,6 +26,7 @@ struct LoginSeed {
 #[opcode(PacketOpcode::None)]
 #[bw(big)]
 struct LegacySeed {
+    // Older clients send just the four seed bytes without an opcode or version.
     seed: u32,
 }
 
@@ -32,8 +35,12 @@ struct LegacySeed {
 #[opcode(U8(Opcode::ACCOUNT_LOGIN))]
 #[bw(big)]
 struct Outgoing {
+    // Account and password are separate 30-byte padded buffers.
     account_name: FixedString<30>,
+    // The packet view contains a placeholder. The writer substitutes private data only in the
+    // outgoing buffer.
     password: FixedString<30>,
+    // Single trailing login byte. The Classic client convention used here is 0xFF.
     next_login_key: u8,
 }
 
