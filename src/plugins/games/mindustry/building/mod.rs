@@ -14,6 +14,7 @@ mod set_tile_blocks;
 mod tile_config;
 mod types;
 
+pub(super) use changes::tile_change;
 pub(super) use request_block_snapshot::Requests;
 pub(super) use types::{is_core, is_logistics, read_base, read_extra};
 

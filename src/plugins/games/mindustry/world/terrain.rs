@@ -78,19 +78,28 @@ impl Terrain {
         self.tiles.get_mut(index)
     }
 
+    // Tile.fillTile* visits columns first and returns at the first invalid position.
+    // If Y runs off the map, only the first column is visited. A negative start
+    // terminates the call immediately rather than clipping the starting corner.
+    pub fn positions(&self, x: i32, y: i32, x2: i32, y2: i32) -> impl Iterator<Item = u32> + use<> {
+        let height = i32::from(self.height);
+        let columns = if x < 0 || y < 0 || y >= height || y > y2 {
+            0
+        } else if y2 >= height {
+            1
+        } else {
+            usize::from(self.width)
+        };
+        let xs = x..=x2.min(i32::from(self.width) - 1);
+        let ys = y..=y2.min(height - 1);
+        xs.take(columns)
+            .flat_map(move |tx| ys.clone().map(move |ty| (tx as u32) << 16 | ty as u32))
+    }
+
     pub fn fill(&mut self, x: i32, y: i32, x2: i32, y2: i32, edit: impl Fn(&mut Tile)) {
-        // Tile.fillTile* visits columns first and returns at the first invalid position.
-        if x < 0 || y < 0 || y > y2 {
-            return;
-        }
-        for tx in x..=x2.min(i32::from(self.width) - 1) {
-            for ty in y..=y2.min(i32::from(self.height) - 1) {
-                if let Some(tile) = self.tile_mut((tx as u32) << 16 | ty as u32) {
-                    edit(tile);
-                }
-            }
-            if y2 >= i32::from(self.height) {
-                return;
+        for pos in self.positions(x, y, x2, y2) {
+            if let Some(tile) = self.tile_mut(pos) {
+                edit(tile);
             }
         }
     }

@@ -84,6 +84,7 @@ pub(super) fn collect(packet: &Packet) -> PacketActivity {
         }
         Opcode::BLOCK_SNAPSHOT
         | Opcode::BUILD_HEALTH_UPDATE
+        | Opcode::FILL_TILE_BLOCKS
         | Opcode::SET_TILE_BLOCKS
         | Opcode::SET_TEAMS => {
             result.traffic = Some("Buildings");
@@ -264,11 +265,20 @@ fn observation(packet: &Packet, row: &Value, prefix: &str) -> Activity {
         "BUILDING" => &["health", "tile"],
         _ => &["object_id", "tile", "name", "block", "unit/id", "team"],
     };
-    let path = row["changed_field"]
-        .as_str()
-        .map(|field| format!("{prefix}{field}"))
-        .filter(|field| packet.field_bits(field).is_some())
-        .unwrap_or_else(|| first_field(packet, prefix, keys));
+    // FillTileBlocks encodes one shared block ID and two corners. The derived
+    // building positions have no individual offsets in this packet.
+    let path = if matches!(
+        packet.metadata.opcode,
+        PacketOpcode::U8(Opcode::FILL_TILE_BLOCKS)
+    ) {
+        "block".into()
+    } else {
+        row["changed_field"]
+            .as_str()
+            .map(|field| format!("{prefix}{field}"))
+            .filter(|field| packet.field_bits(field).is_some())
+            .unwrap_or_else(|| first_field(packet, prefix, keys))
+    };
     let mut event = Activity {
         kind,
         transition,

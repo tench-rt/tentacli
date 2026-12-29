@@ -802,6 +802,88 @@ async fn mindustry_logistics_stacks_follow_tiles_liquids_and_removals() -> anyho
 }
 
 #[tokio::test]
+async fn mindustry_fill_tile_blocks_replaces_buildings_and_retires_stacks() -> anyhow::Result<()> {
+    use super::{fixtures, objects::building_id, world::World};
+
+    fn fill(corners: [i32; 4], block: u16, team: u8) -> Vec<u8> {
+        let mut body = Vec::new();
+        for coordinate in corners {
+            body.extend(coordinate.to_be_bytes());
+        }
+        body.extend(block.to_be_bytes());
+        body.push(team);
+        frame(Opcode::FILL_TILE_BLOCKS, &body)
+    }
+
+    let ctx = context().await?;
+    let source = Processors.object_source().unwrap();
+    process(&ctx, mining_world()).await?;
+    for wire in fixtures::transport_tiles() {
+        process(&ctx, wire).await?;
+    }
+    let stocks = || fixtures::logistics(&[1], Some((0, 3.5)));
+    let packet = process(&ctx, stocks()).await?;
+    let data: Value = serde_json::from_str(&packet.content.json)?;
+    let lead = data["buildings"][0]["item_stack_ids"][0].as_u64().unwrap();
+    let water = data["buildings"][1]["liquid_stack_ids"][0]
+        .as_u64()
+        .unwrap();
+
+    // Clear just the belt and pipe. The router to the right and vault below survive.
+    let clear = process(&ctx, fill([0, 0, 1, 0], 0, 1)).await?;
+    let data: Value = serde_json::from_str(&clear.content.json)?;
+    {
+        let guard = ctx.read().await;
+        let world = guard.get::<World>().unwrap();
+        for id in [building_id(0), building_id(1 << 16), lead, water] {
+            assert!((source.inspect)(&guard, id).is_none());
+            assert!(!world.logistics.contains(&id));
+            assert!(source.mentions(&data, id));
+        }
+        assert_eq!(world.logistics.len(), 2);
+        assert!(world.logistics.contains(&building_id(2 << 16)));
+        assert!(world.logistics.contains(&building_id(1)));
+    }
+    assert_eq!(clear.field_bits("block"), Some(128..144));
+    let events = Processors.activity_source().unwrap()(&clear).events;
+    assert!(
+        events
+            .iter()
+            .any(|e| e.objects.contains(&lead) && e.path == "block")
+    );
+    process(&ctx, stocks()).await?; // A late UDP reply must not resurrect the belt.
+    assert!((source.inspect)(&*ctx.read().await, lead).is_none());
+
+    // Replace the vault and build on empty tiles. Old cargo and team must not carry over.
+    process(&ctx, fill([0, 0, 1, 1], 7, 2)).await?;
+    {
+        let guard = ctx.read().await;
+        let world = guard.get::<World>().unwrap();
+        assert_eq!(world.cores.len(), 4);
+        assert_eq!(world.logistics.len(), 1);
+        let core = (source.inspect)(&guard, building_id(1)).unwrap();
+        assert_eq!(core["name"], "core-shard");
+        assert_eq!(core["team"], 2);
+        assert!(core.get("items").is_none());
+    }
+
+    // Tile.fillTileBlocks returns at (0, 2), before visiting the next column.
+    process(&ctx, fill([0, 0, 2, 2], 8, 1)).await?;
+    // Invalid starts and reversed corners are no-ops, even with a huge upper bound.
+    for corners in [[-1, 0, i32::MAX, 1], [1, 0, 0, 1], [0, 1, 2, 0]] {
+        process(&ctx, fill(corners, 0, 1)).await?;
+    }
+    let guard = ctx.read().await;
+    let world = guard.get::<World>().unwrap();
+    assert_eq!(world.cores.len(), 2);
+    assert_eq!(world.logistics.len(), 3);
+    assert_eq!(world.terrain.block(1), Some(8));
+    assert_eq!(world.terrain.block(1 << 16), Some(7));
+    assert_eq!(world.terrain.block(2 << 16), Some(10));
+    Ok(())
+}
+
+#[tokio::test]
 async fn mindustry_transport_queues_ignore_vacant_slots_and_keep_item_offsets() -> anyhow::Result<()>
 {
     use super::{objects::building_id, world::World};

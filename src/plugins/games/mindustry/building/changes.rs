@@ -8,6 +8,24 @@ use crate::plugins::games::mindustry::opcodes::Opcode;
 use crate::plugins::games::mindustry::type_io;
 use crate::plugins::games::mindustry::world::World;
 
+// Tile.setTileBlocks and Tile.fillTileBlocks both call setBlock(block, team, 0).
+// Even a same-type replacement gets a fresh inventory. SetTeams keeps the building.
+pub fn tile_change(world: &World, tile: u32, block: Option<u16>, team: u8) -> Value {
+    let mut row = json!({"tile":tile,"team":team});
+    objects::building(&mut row, tile);
+    match block {
+        Some(0) => row["change"] = "destroyed".into(),
+        Some(block) => {
+            row["change"] = "appeared".into();
+            row["block"] = block.into();
+            row["name"] = json!(world.name(1, block));
+        }
+        None => {}
+    }
+    objects::observe(world, &mut row);
+    row
+}
+
 pub(super) async fn batch(
     packet: &mut Packet,
     context: SharedContext,
@@ -23,19 +41,7 @@ pub(super) async fn batch(
     }
     let mut rows = Vec::with_capacity(positions.len());
     for (i, tile) in positions.into_iter().enumerate() {
-        let mut row = json!({"tile":tile,"team":team});
-        objects::building(&mut row, tile);
-        match block {
-            Some(0) => row["change"] = "destroyed".into(),
-            Some(block) => {
-                row["change"] = "appeared".into();
-                row["block"] = block.into();
-                row["name"] = json!(world.name(1, block));
-            }
-            None => {}
-        }
-        objects::observe(world, &mut row);
-        rows.push(row);
+        rows.push(tile_change(world, tile, block, team));
         if let Some(meta) = packet
             .metadata
             .offsets_info
