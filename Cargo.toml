@@ -33,6 +33,7 @@ bincode = { version = "1.3", optional = true }
 binrw = "0.14.1"
 bitflags = { version = "2.9.4", optional = true }
 bitflags-extras = "0.1.0"
+bzip2 = { version = "0.6", optional = true }
 byteorder = "1.5.0"
 cesu8 = { version = "1.1", optional = true }
 cfg-if = "1.0.0"
@@ -79,6 +80,7 @@ default-dbg = ["wow-wotlk", "dbg-ui"]
 
 # Game plugins
 barony = []
+cs16 = ["dep:bzip2", "dep:crc32fast", "rand"] # Counter-Strike 1.6, GoldSrc protocol 48
 mindustry = ["flate2", "dep:crc32fast", "dep:lz4_flex", "dep:cesu8", "rand"] # Mindustry
 oa = ["rand", "dep:md4", "dep:zip", "flate2"] # OpenArena
 terraria = ["flate2", "dep:half"] # Terraria PC

@@ -17,10 +17,11 @@ jobs:
           - wow-wotlk,tui
           - uo,tui
           - oa,tui
+          - cs16,tui,replay
           - mindustry,tui,replay
           - terraria,tui,replay
           - windward,tui,replay
-          - wow-wotlk,uo,oa,barony,mindustry,terraria,windward,tui
+          - wow-wotlk,uo,oa,barony,cs16,mindustry,terraria,windward,tui
 
     steps:
       - uses: actions/checkout@v6
