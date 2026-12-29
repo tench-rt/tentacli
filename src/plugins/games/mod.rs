@@ -6,6 +6,7 @@
     feature = "mindustry",
     feature = "oa",
     feature = "terraria",
+    feature = "tes3mp",
     feature = "uo",
     feature = "windward"
 ))]
@@ -21,6 +22,8 @@ pub mod mindustry;
 pub mod openarena;
 #[cfg(feature = "terraria")]
 pub mod terraria;
+#[cfg(feature = "tes3mp")]
+pub mod tes3mp;
 #[cfg(feature = "uo")]
 pub mod uo;
 #[cfg(feature = "windward")]

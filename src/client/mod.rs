@@ -108,6 +108,15 @@ cfg_if! {
 }
 
 cfg_if! {
+    if #[cfg(feature = "tes3mp")] {
+        use crate::plugins::games::tes3mp;
+
+        register_plugin!(tes3mp::Tes3mpPlugin, dyn NetworkPlugin);
+        register_plugin!(tes3mp::Processors, dyn ProcessorPlugin);
+    }
+}
+
+cfg_if! {
     if #[cfg(feature = "uo")] {
         use crate::plugins::games::uo;
 
@@ -366,6 +375,7 @@ impl Client {
         println!("  - mindustry  : {}", cfg!(feature = "mindustry"));
         println!("  - oa         : {}", cfg!(feature = "oa"));
         println!("  - terraria   : {}", cfg!(feature = "terraria"));
+        println!("  - tes3mp     : {}", cfg!(feature = "tes3mp"));
         println!("  - uo         : {}", cfg!(feature = "uo"));
         println!("  - windward   : {}", cfg!(feature = "windward"));
         println!("  - wow-wotlk  : {}", cfg!(feature = "wow-wotlk"));

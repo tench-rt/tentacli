@@ -1,0 +1,11 @@
+# TES3MP 0.8.1 (OpenMW 0.47). Use a dedicated slot on your local server.
+# Optional server password via TES3MP_SERVER_PASSWORD. The observer never
+# answers account dialogs or sends gameplay input. A server script that
+# requires registration can end the session after its login timeout.
+[connection]
+host = "127.0.0.1:25565"
+name = "Tentacli"
+# Set this to Morrowind's Data Files directory, or set TES3MP_DATA_DIR.
+# The files are read locally to calculate CRC32 in the same order as openmw.cfg.
+data_dir = ""
+content = ["Morrowind.esm", "Tribunal.esm", "Bloodmoon.esm"]

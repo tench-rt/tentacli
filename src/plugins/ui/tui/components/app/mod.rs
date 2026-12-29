@@ -26,6 +26,7 @@ mod save;
         feature = "cs16",
         feature = "mindustry",
         feature = "terraria",
+        feature = "tes3mp",
         feature = "windward",
         feature = "uo",
         feature = "wow-wotlk",

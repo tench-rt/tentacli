@@ -34,7 +34,7 @@ The [session codec](../mod.rs) uses the network plugin's label to identify each 
 
 | Stream label | Plugin data after the zero byte |
 | --- | --- |
-| `world`, `cs16`, `barony`, `mindustry`, `terraria` | Empty |
+| `world`, `cs16`, `barony`, `mindustry`, `terraria`, `tes3mp` | Empty |
 | `uo-game` | Four version bytes followed by the selected character's UTF-8 name, if known |
 | `openarena` | Protocol number (u16, little-endian) |
 | `windward` | Captain's public name in UTF-8, empty for spectators and older recordings |
