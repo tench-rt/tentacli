@@ -16,12 +16,16 @@ use super::{
     archive::{Archive, Location},
 };
 use crate::client::{
-    Activity, ActivityTransition, Packet, PacketActivity, PacketOpcode, ServerLabel,
+    Activity, ActivityTransition, ObjectRow, Packet, PacketActivity, PacketOpcode, ServerLabel,
 };
 use crate::plugins::ui::tui::components::{app::OutputItem, list::ItemType, objects::Exclusions};
 use crate::plugins::utils::recording::{Mode, Settings};
 
+mod objects;
 mod tree;
+pub(in crate::plugins::ui::tui::components) use objects::{
+    ObjectHistory, ObjectTrace, ObjectWindow,
+};
 
 /// Inclusive bounds in the same Unix milliseconds as the stored rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,7 +53,7 @@ impl TimeRange {
         format!("{} – {}", render(self.start), render(self.end))
     }
 
-    fn contains(self, timestamp: i64) -> bool {
+    pub fn contains(self, timestamp: i64) -> bool {
         (self.start..=self.end).contains(&timestamp)
     }
 
@@ -87,6 +91,18 @@ pub struct Row {
     pub item: OutputItem,
     pub ids: Vec<u64>,
     pub events: Vec<Activity>,
+    pub states: Vec<Snapshot>,
+}
+
+// Kind names are static plugin strings. Keep their indexes in the temporary
+// page archive so restoring a page never needs to leak or intern user input.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct Snapshot {
+    pub(super) id: u64,
+    kind: usize,
+    name: String,
+    position: Option<[f32; 3]>,
+    fields: Vec<u8>,
 }
 
 pub fn time(ms: i64) -> String {
@@ -170,6 +186,12 @@ impl Row {
         2 * size_of::<Row>()
             + payload
             + self.ids.capacity() * 8
+            + self.states.capacity() * size_of::<Snapshot>()
+            + self
+                .states
+                .iter()
+                .map(|s| s.name.capacity() + s.fields.capacity())
+                .sum::<usize>()
             + self.events.capacity() * size_of::<Activity>()
             + self.events.iter().map(event_size).sum::<usize>()
     }
@@ -273,6 +295,7 @@ impl Counts {
     }
 }
 
+#[derive(Clone)]
 enum Storage {
     Hot(Arc<Page>),
     Cold(Location),
@@ -368,6 +391,8 @@ pub struct History {
     pages: VecDeque<Segment>,
     bounds: Option<TimeRange>,
     labels: Vec<ServerLabel>,
+    kinds: Vec<&'static str>,
+    pub object_revision: usize,
     cursors: [Cursor; 2],
     first_hot: usize,
     bytes: usize,
@@ -386,6 +411,30 @@ pub struct History {
 }
 
 impl History {
+    pub(super) fn states(&mut self, mut states: Vec<(ObjectRow, Vec<u8>)>) -> Vec<Snapshot> {
+        states.sort_unstable_by_key(|(row, _)| row.id);
+        states
+            .into_iter()
+            .map(|(row, fields)| {
+                let kind = self
+                    .kinds
+                    .iter()
+                    .position(|&s| s == row.kind)
+                    .unwrap_or_else(|| {
+                        self.kinds.push(row.kind);
+                        self.kinds.len() - 1
+                    });
+                Snapshot {
+                    id: row.id,
+                    kind,
+                    name: row.name,
+                    position: row.position,
+                    fields,
+                }
+            })
+            .collect()
+    }
+
     // Keep consuming and evicting records while Settings owns the keyboard.
     // A held cursor still moves with the retained window if its row expires.
     pub fn preview(&mut self, mode: usize, active: bool) {
@@ -506,7 +555,12 @@ impl History {
         let budget = self.settings.memory_bytes();
         let page_size = (budget / 16).min(512 * 1024);
         let rollover = match self.pages.back().map(|s| &s.storage) {
-            Some(Storage::Hot(page)) => page.rows.len() >= 256 || page.bytes + cost > page_size,
+            // A background range projection can still be reading the last page.
+            Some(Storage::Hot(page)) => {
+                Arc::strong_count(page) > 1
+                    || page.rows.len() >= 256
+                    || page.bytes + cost > page_size
+            }
             _ => true,
         };
         let times = TimeRange {
@@ -532,6 +586,9 @@ impl History {
         }
         let before = segment.visible.rows;
         if self.query.includes(row.timestamp) {
+            if self.query.range.is_some() && (!row.ids.is_empty() || !row.events.is_empty()) {
+                self.object_revision += 1;
+            }
             segment.visible.rows[0] += usize::from(self.query.matches(row.label, &row.ids));
             for (offset, (_, event)) in row.visible(&self.query).enumerate() {
                 segment.visible.event(row.label, event);
@@ -609,6 +666,13 @@ impl History {
         self.window = None;
         self.bounds = None;
         let segment = self.pages.remove(index).unwrap();
+        if self
+            .query
+            .range
+            .is_some_and(|range| segment.times.start <= range.end)
+        {
+            self.object_revision += 1;
+        }
         if index == 0 {
             for starts in self.sessions.values_mut() {
                 while starts

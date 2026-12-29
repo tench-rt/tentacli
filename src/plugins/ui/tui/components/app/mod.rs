@@ -48,7 +48,7 @@ use crate::plugins::ui::tui::components::modal::Modal;
 use crate::plugins::ui::tui::components::objects::Objects;
 use crate::plugins::ui::tui::components::settings::{Dialog, Tab};
 use crate::plugins::ui::tui::components::shortcuts::{
-    F1_HELP, FULLSCREEN, HELP, OBJECTS, PANELS, QUIT, SAVE, SETTINGS, shortcut,
+    FULLSCREEN, HELP, OBJECTS, PANELS, QUIT, SAVE, SETTINGS, shortcut,
 };
 use crate::plugins::ui::tui::events::traits::{
     EventHandler, EventSystem, EventsRuntime, WithEventSystem,
@@ -176,6 +176,13 @@ impl App {
     }
 
     async fn key(&mut self, event: KeyEvent) -> anyhow::Result<()> {
+        self.handle_key(event).await?;
+        // Time bounds, pins and temporary object filters can all change on a key press.
+        self.objects.sync_range(&self.log_viewer);
+        Ok(())
+    }
+
+    async fn handle_key(&mut self, event: KeyEvent) -> anyhow::Result<()> {
         if let Some(dialog) = &mut self.dialog {
             if dialog.key(event, &self.settings.path) {
                 self.preview_settings(false);
@@ -188,12 +195,12 @@ impl App {
         }
         if let Some(help) = &mut self.help {
             match event.code {
-                KeyCode::Esc | KeyCode::Char('?') | KeyCode::F(1) => self.help = None,
+                KeyCode::Esc | KeyCode::F(1) => self.help = None,
                 code => help.navigate(code),
             }
             return Ok(());
         }
-        if event.code == KeyCode::F(1) || (event.code == KeyCode::Char('?') && !self.editing()) {
+        if event.code == KeyCode::F(1) {
             self.help = Some(self.keyboard_help());
             return Ok(());
         }
@@ -376,17 +383,6 @@ impl App {
         Ok(())
     }
 
-    async fn ingest(&mut self, label: ServerLabel, timestamp: i64, items: Vec<OutputItem>) -> bool {
-        let mut moved = false;
-        for item in items {
-            moved |= self
-                .log_viewer
-                .push(&mut self.objects, label, timestamp, item)
-                .await;
-        }
-        moved
-    }
-
     async fn receive(
         &mut self,
         output: OrderedOutput,
@@ -396,9 +392,14 @@ impl App {
             label,
             timestamp_ms,
             outputs,
+            objects,
             ..
         } = output;
-        let mut output_items = vec![];
+        let mut frames = objects
+            .map(Arc::unwrap_or_clone)
+            .unwrap_or_default()
+            .into_iter();
+        let mut moved = false;
         self.objects.invalidate();
 
         for output in &*outputs {
@@ -407,11 +408,32 @@ impl App {
                     self.log_viewer.history.reset_session(label);
                 }
                 HandlerOutput::Messages(messages) => {
-                    output_items
-                        .extend(messages.iter().map(|msg| OutputItem::Message(msg.clone())));
+                    for msg in messages {
+                        moved |= self
+                            .log_viewer
+                            .push(
+                                &mut self.objects,
+                                label,
+                                timestamp_ms,
+                                OutputItem::Message(msg.clone()),
+                                None,
+                            )
+                            .await;
+                    }
                 }
                 HandlerOutput::Packets(packets) => {
-                    output_items.extend(packets.iter().map(|pkt| OutputItem::Packet(pkt.clone())));
+                    for pkt in packets {
+                        moved |= self
+                            .log_viewer
+                            .push(
+                                &mut self.objects,
+                                label,
+                                timestamp_ms,
+                                OutputItem::Packet(pkt.clone()),
+                                frames.next(),
+                            )
+                            .await;
+                    }
                 }
                 HandlerOutput::Requests(requests) => {
                     for req in requests {
@@ -425,46 +447,21 @@ impl App {
             }
         }
 
-        Ok(self.ingest(label, timestamp_ms, output_items).await)
+        Ok(moved)
     }
 
     fn poll_history(&mut self) -> bool {
-        let moved = self.log_viewer.poll();
+        let mut moved = self.log_viewer.poll();
         if self.time.waiting
             && !self.log_viewer.history.searching()
             && self.help.is_none()
             && self.dialog.is_none()
             && !self.modal.opened()
         {
-            return self.time.submit(&mut self.log_viewer) || moved;
+            moved |= self.time.submit(&mut self.log_viewer);
         }
+        self.objects.sync_range(&self.log_viewer);
         moved
-    }
-
-    #[cfg(all(
-        test,
-        any(
-            feature = "barony",
-            feature = "cs16",
-            feature = "mindustry",
-            feature = "terraria",
-            feature = "windward",
-            feature = "uo",
-            feature = "oa",
-            feature = "wow-wotlk"
-        )
-    ))]
-    async fn append(
-        &mut self,
-        label: ServerLabel,
-        timestamp: i64,
-        items: Vec<OutputItem>,
-    ) -> anyhow::Result<()> {
-        if self.ingest(label, timestamp, items).await {
-            let selected = self.log_viewer.selected();
-            self.show_selection(selected).await?;
-        }
-        Ok(())
     }
 
     pub fn handle_run(
@@ -660,9 +657,7 @@ impl App {
 
         let mut controls = Line::default();
         let editing = self.editing();
-        if editing || !HELP.append(&mut controls, hint_area.width) {
-            F1_HELP.append(&mut controls, hint_area.width);
-        }
+        HELP.append(&mut controls, hint_area.width);
         let short = hint_area.width < 52;
         if !short {
             SETTINGS.append(&mut controls, hint_area.width);
@@ -834,14 +829,14 @@ impl App {
         if let Some(help) = &mut self.help {
             let anchor = if self.modal.opened() {
                 modal_layout
-            } else if self.time.open {
-                time::TimeDialog::area(rect)
-            } else if self.save.open {
-                save::Save::area(rect)
             } else {
                 objects_layout
             };
-            let popup = Help::layout(rect, anchor);
+            let popup = help.layout(rect, anchor);
+            let preview = Rect {
+                height: popup.y.saturating_sub(rect.y + 1),
+                ..rect
+            };
             // Preview the selected view without sending keys or transferring focus.
             let target = match help.group() {
                 Group::Log | Group::Activity => Some(panels.log),
@@ -852,18 +847,14 @@ impl App {
                     self.objects.preview(frame, area, help.group(), settings);
                     Some(area)
                 }
-                Group::Time => {
-                    let mut area = time::TimeDialog::area(rect);
-                    area.y = area.y.min(popup.y.saturating_sub(2).max(rect.y));
+                Group::Time if preview.height >= 4 => {
+                    let area = time::TimeDialog::area(preview);
                     self.time
                         .render(frame, area, self.log_viewer.history.times());
                     Some(area)
                 }
-                Group::Save => {
-                    let mut area = save::Save::area(rect);
-                    if !self.save.open {
-                        area.y = area.y.min(popup.y.saturating_sub(2).max(rect.y));
-                    }
+                Group::Save if preview.height >= 4 => {
+                    let area = save::Save::area(preview);
                     self.save.render(frame, area);
                     Some(area)
                 }
@@ -871,7 +862,7 @@ impl App {
                     self.modal.render(frame, modal_layout, settings);
                     Some(modal_layout)
                 }
-                Group::Global => None,
+                Group::Global | Group::Time | Group::Save => None,
             };
             help.render(frame, popup, target);
             return;

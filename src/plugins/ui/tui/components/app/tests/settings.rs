@@ -5,6 +5,26 @@ use std::fs;
 const SPACE: KeyCode = KeyCode::Char(' ');
 
 #[tokio::test]
+async fn settings_tabs_stay_directly_under_the_title() {
+    let mut app = app().await;
+    input(&mut app, KeyCode::F(2)).await;
+    for height in [14, 18, 30] {
+        for label in ["General", "HEX", "Object Observer", "Layout"] {
+            let screen = draw(&mut app, 120, height);
+            let mut rows = screen
+                .lines()
+                .skip_while(|line| !line.contains(" Settings "));
+            rows.next().unwrap();
+            assert!(
+                rows.next().unwrap().contains(&format!("[{label}]")),
+                "{screen}"
+            );
+            input(&mut app, KeyCode::Right).await;
+        }
+    }
+}
+
+#[tokio::test]
 async fn settings_preview_is_reversible_even_after_scrolling_and_resizing() {
     use KeyCode::*;
     let mut app = app().await;

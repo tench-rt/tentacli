@@ -147,10 +147,22 @@ impl Objects {
         self.fields_area = Rect::default();
         self.history_area = Rect::default();
         frame.render_widget(Clear, rect);
-        let block = Block::bordered()
+        let mut block = Block::bordered()
             .border_set(border::ROUNDED)
             .style(Style::new().fg(HEADER_FG).bg(PANEL_BG))
             .border_style(Style::new().fg(DIVIDER));
+        if let Some(timeline) = &self.timeline {
+            let title = if timeline.pending.is_some() {
+                " TIME · Loading objects… ".into()
+            } else if let Some(error) = &timeline.error {
+                format!(" {error} ")
+            } else if rect.width >= 38 {
+                format!(" TIME · {} ", timeline.range.label(false))
+            } else {
+                " TIME ".into()
+            };
+            block = block.title(Line::from(title).fg(PIN_FG).bold());
+        }
         let area = block.inner(rect);
         frame.render_widget(block, rect);
         if area.width < 26 || area.height < 8 {
@@ -374,6 +386,10 @@ impl Objects {
         if self.rows.is_empty() {
             let reason = if searching {
                 Span::raw("No matches").fg(MUTED)
+            } else if self.timeline.as_ref().is_some_and(|t| t.pending.is_some()) {
+                Span::raw("Reading object history…").fg(MUTED)
+            } else if self.timeline.as_ref().is_some_and(|t| t.rows.is_empty()) {
+                Span::raw("No objects in this time range").fg(MUTED)
             } else if !self.exclusions.is_empty() {
                 Span::raw("No visible objects · E to review exclusions").fg(EXCLUDED_FG)
             } else {
@@ -568,7 +584,9 @@ impl Objects {
                     .bold()
             },
             Span::raw("  "),
-            if pin.visible {
+            if self.timeline.is_some() && pin.visible {
+                Span::raw("At range end").fg(PIN_FG)
+            } else if pin.visible {
                 Span::raw("● Live").light_green()
             } else {
                 Span::raw("○ Out of view").fg(MUTED)
@@ -759,13 +777,18 @@ impl Objects {
                 &self.history_rows,
             );
             if total == 0 {
-                let message = if pin.field_filter.is_some() {
-                    "Waiting for field changes…"
-                } else if pin.visible {
-                    "Waiting for activity…"
-                } else {
-                    "Waiting for object…"
-                };
+                let message =
+                    if self.timeline.is_some() && pin.show_events && !pin.history.is_empty() {
+                        "No events in range · H for field changes"
+                    } else if self.timeline.is_some() {
+                        "No matching changes in this time range"
+                    } else if pin.field_filter.is_some() {
+                        "Waiting for field changes…"
+                    } else if pin.visible {
+                        "Waiting for activity…"
+                    } else {
+                        "Waiting for object…"
+                    };
                 frame.render_widget(Paragraph::new(message).fg(MUTED), area);
                 return;
             }

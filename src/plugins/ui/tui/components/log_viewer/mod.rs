@@ -12,6 +12,7 @@ mod archive;
 mod history;
 
 use self::activity::ActivityLog;
+use crate::client::objects::PacketObjects;
 use crate::client::{Activity, MsgType, PacketType, ServerLabel};
 use crate::plugins::ui::tui::components::app::OutputItem;
 use crate::plugins::ui::tui::components::list::ItemType;
@@ -26,6 +27,7 @@ use crate::plugins::ui::tui::theme::{LIST_HIGHLIGHT_BG, LIST_HIGHLIGHT_FG};
 use crate::plugins::ui::tui::traits::{Focusable, UIComponent};
 pub use history::TimeRange;
 use history::{History, Row, time};
+pub(super) use history::{ObjectTrace, ObjectWindow};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum DetailScope {
@@ -58,6 +60,10 @@ impl Default for LogViewer {
 }
 
 impl LogViewer {
+    pub(super) fn object_history(&self, range: TimeRange) -> history::ObjectHistory {
+        self.history.object_history(range, self.activity.decoder())
+    }
+
     pub fn can_toggle(&self) -> bool {
         self.activity.available
     }
@@ -136,17 +142,26 @@ impl LogViewer {
         label: ServerLabel,
         timestamp: i64,
         item: OutputItem,
+        frame: Option<PacketObjects>,
     ) -> bool {
         let mut ids = Vec::new();
+        let mut states = Vec::new();
         let mut events = Vec::new();
         let mut named = false;
         if let OutputItem::Packet(packet) = &item {
-            if let Some(source) = objects.source(label)
+            let captured = if let Some(frame) = frame {
+                ids = frame.ids;
+                states = self.history.states(frame.states);
+                Some(frame.activity)
+            } else if let Some(source) = objects.source(label)
                 && let Ok(json) = serde_json::from_str(&packet.content.json)
             {
                 ids = source.references(&json);
-            }
-            let projected = self.activity.push(label, packet);
+                None
+            } else {
+                None
+            };
+            let projected = self.activity.push(label, packet, captured);
             named = self.history.identify(label, &projected);
             events = projected.events;
             if !events.is_empty() {
@@ -162,6 +177,7 @@ impl LogViewer {
             item,
             ids,
             events,
+            states,
         };
         self.history.push(row, self.activity.enabled as usize).await
             || (named && self.in_activity())

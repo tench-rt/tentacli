@@ -274,25 +274,28 @@ impl Objects {
         }
     }
 
+    pub fn row(&self, id: u32, catalog: &Catalog) -> Option<ObjectRow> {
+        let entry = self.known.get(&id)?;
+        let model = entry.visible_model()?;
+        Some(ObjectRow {
+            id: id.into(),
+            kind: model.kind(catalog),
+            name: entry
+                .name
+                .as_deref()
+                .or_else(|| model.label(catalog))
+                .unwrap_or_default()
+                .into(),
+            position: entry
+                .position
+                .map(|(x, y, z)| [x.into(), y.into(), z.into()]),
+        })
+    }
+
     pub fn list(&self, catalog: &Catalog) -> Vec<ObjectRow> {
         self.known
-            .iter()
-            .filter_map(|(&id, entry)| {
-                let model = entry.visible_model()?;
-                Some(ObjectRow {
-                    id: id.into(),
-                    kind: model.kind(catalog),
-                    name: entry
-                        .name
-                        .as_deref()
-                        .or_else(|| model.label(catalog))
-                        .unwrap_or_default()
-                        .into(),
-                    position: entry
-                        .position
-                        .map(|(x, y, z)| [x.into(), y.into(), z.into()]),
-                })
-            })
+            .keys()
+            .filter_map(|&id| self.row(id, catalog))
             .collect()
     }
 

@@ -35,11 +35,11 @@ async fn help_shows_activity_controls_only_when_available() {
     input(&mut app, KeyCode::Esc).await;
 
     add_packet(&mut app, OA, snapshot()).await;
-    input(&mut app, KeyCode::Char('?')).await;
+    input(&mut app, KeyCode::F(1)).await;
     assert!(draw(&mut app, 68, 20).contains("Switch to Activity"));
     input(&mut app, KeyCode::Esc).await;
     input(&mut app, KeyCode::Char('a')).await;
-    input(&mut app, KeyCode::Char('?')).await;
+    input(&mut app, KeyCode::F(1)).await;
     let events = draw(&mut app, 68, 20);
     assert!(
         events.contains("Switch to packets") && events.contains("Scroll HEX"),
@@ -670,6 +670,60 @@ async fn match_viewer() -> App {
 }
 
 #[tokio::test]
+async fn object_range_decodes_archived_states_and_events_without_spilling_private_fields() {
+    use crate::client::objects::PacketObjects;
+    use crate::plugins::ui::tui::components::log_viewer::TimeRange;
+    use std::collections::BTreeSet;
+
+    let mut app = match_viewer().await;
+    app.log_viewer.history.settings.memory_mib = 1;
+    let source = app.objects.source(OA).unwrap();
+    let context = SharedContext::default();
+    for ms in 0..96 {
+        let mut packet = snapshot();
+        packet.set_body(vec![0; 14_000]);
+        let mut captured =
+            PacketObjects::capture(source, None, &packet, Default::default(), &context).await;
+        if ms == 0 {
+            packet.set_opcode(PacketOpcode::Text("connect".into()));
+            captured.states[0].0.name = "private".into();
+        }
+        app.log_viewer
+            .push(
+                &mut app.objects,
+                OA,
+                ms,
+                OutputItem::Packet(packet),
+                Some(captured),
+            )
+            .await;
+    }
+    let log = &app.log_viewer;
+    assert!(log.history.usage().1 > 0);
+    let key = (OA, 0);
+    let range = |start, end| {
+        log.object_history(TimeRange { start, end })
+            .collect(&BTreeSet::from([key]), 256, || false)
+            .unwrap()
+    };
+    let cold = range(2, 4);
+    assert_eq!(cold.rows.len(), 2);
+    assert_eq!(cold.rows[&key].name, "Angel");
+    assert_eq!(cold.rows[&key].kind, "Player");
+    assert_eq!(cold.traces[&key].events.len(), 3);
+    assert_eq!(cold.traces[&key].events[0].0, 4);
+    assert_eq!(cold.traces[&key].events[2].0, 2);
+    let private = range(0, 0);
+    assert!(private.rows[&key].name.is_empty());
+    assert!(
+        private.traces[&key]
+            .samples
+            .iter()
+            .all(|(_, fields)| fields.is_empty())
+    );
+}
+
+#[tokio::test]
 async fn excluding_the_filtered_player_keeps_the_other_event_and_the_whole_snapshot() {
     let mut app = match_viewer().await;
     add_packet(&mut app, OA, snapshot()).await;
@@ -912,7 +966,7 @@ async fn history_24h_openarena() {
         ));
         for packet in [p, command] {
             app.log_viewer
-                .push(&mut app.objects, OA, ms, OutputItem::Packet(packet))
+                .push(&mut app.objects, OA, ms, OutputItem::Packet(packet), None)
                 .await;
         }
     }
@@ -939,11 +993,26 @@ async fn history_24h_openarena() {
     );
     input(&mut app, KeyCode::End).await;
     assert_eq!(app.log_viewer.selected(), Some(2 * samples - 2));
+    // Neither test ID has a live world. A recent interval must be usable
+    // without re-decoding a day of old snapshots to resolve those IDs.
+    let start = Instant::now();
+    let end = 1_700_000_000_000 + (samples as i64 - 1) * 50;
+    let history =
+        app.log_viewer
+            .object_history(crate::plugins::ui::tui::components::log_viewer::TimeRange {
+                start: end - 9_999,
+                end,
+            });
+    let key = (OA, 1);
+    let window = history.collect(&[key].into(), 256, || false).unwrap();
+    assert_eq!(window.rows.len(), 2);
+    assert_eq!(window.traces[&key].events.len(), 200);
     println!(
-        "measured rows={} hot_bytes={hot} disk_bytes={disk} pages={pages} ingestion_ms={} filter_ms={}",
+        "measured rows={} hot_bytes={hot} disk_bytes={disk} pages={pages} ingestion_ms={} filter_ms={} range_ms={}",
         2 * samples,
         elapsed.as_millis(),
-        search_time.as_millis()
+        search_time.as_millis(),
+        start.elapsed().as_millis()
     );
 }
 

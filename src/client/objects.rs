@@ -3,12 +3,18 @@ use serde_json::Value;
 use super::CtxMap;
 
 /// A lightweight row for the live object list. IDs are local to the processor's label.
+#[derive(Clone)]
 pub struct ObjectRow {
     pub id: u64,
     pub kind: &'static str,
     pub name: String,
     pub position: Option<[f32; 3]>,
 }
+
+#[cfg(feature = "tui")]
+mod history;
+#[cfg(feature = "tui")]
+pub(crate) use history::PacketObjects;
 
 /// Read-only access to the processor's existing world state. Only pinned IDs
 /// need the full set of fields. A missing object has left the visible world.

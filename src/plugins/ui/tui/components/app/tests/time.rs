@@ -30,7 +30,15 @@ async fn time_dialog_jumps_and_shows_the_selected_packet_without_changing_the_fi
         "{screen}"
     );
     input(&mut app, KeyCode::F(1)).await;
-    assert!(draw(&mut app, 120, 27).contains("› Time navigation"));
+    for height in [16, 27, 38] {
+        let help = draw(&mut app, 120, height);
+        let (preview, commands) = help.split_once("Keyboard shortcuts").unwrap();
+        assert!(
+            preview.contains("12:00:00.123") && preview.contains("optional"),
+            "{help}"
+        );
+        assert!(commands.contains("› Time navigation"), "{help}");
+    }
     input(&mut app, KeyCode::Esc).await;
     assert_eq!(draw(&mut app, 120, 27), screen);
     input(&mut app, KeyCode::Enter).await;

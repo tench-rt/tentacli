@@ -247,6 +247,10 @@ impl ProcessorPlugin for Processors {
         Some(activity::collect)
     }
 
+    fn object_lookup(&self) -> Option<ObjectLookup> {
+        Some(Inspector::lookup)
+    }
+
     fn object_source(&self) -> Option<ObjectSource> {
         Some(Inspector::source())
     }

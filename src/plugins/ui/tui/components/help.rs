@@ -286,16 +286,23 @@ impl Help {
         }
     }
 
-    // Anchor to the window from which help was opened, not to the moving selection.
-    // Leave its title visible without moving tabs under the mouse.
-    pub fn layout(rect: Rect, anchor: Rect) -> Rect {
+    // Reserve the same space for previews across groups so mouse targets stay fixed.
+    pub fn layout(&self, rect: Rect, anchor: Rect) -> Rect {
+        // One blank line between groups, two padding rows and two borders.
+        let height = (2 * self.sections.len() as u16 + 3).max(20);
         let mut area = center(
             rect,
             Constraint::Length(rect.width.saturating_sub(4).min(84)),
-            Constraint::Length(rect.height.saturating_sub(6).clamp(7, 20)),
+            Constraint::Length(rect.height.saturating_sub(6).clamp(7, height)),
         );
         if rect.height >= 12 {
-            area.y = area.y.max(anchor.y + 2).min(rect.bottom() - 8);
+            // Time and Save need four rows for their fields, eleven for the full form.
+            let preview = rect.height.saturating_sub(area.height + 2).clamp(4, 11);
+            area.y = area
+                .y
+                .max(rect.y + preview + 1)
+                .max(anchor.y + 2)
+                .min(rect.bottom() - 8);
             area.height = area.height.min(rect.bottom() - area.y - 1);
         }
         area

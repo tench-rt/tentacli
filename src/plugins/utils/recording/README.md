@@ -43,6 +43,10 @@ In Packets or Activity, `T` searches retained history without moving the replay 
 - Add **To** with `Tab` to filter both views. An end time of `12:03:15` includes entries through `12:03:15.999`. For multi-day sessions, include the date (`2026-01-02 00:01:15`).
 - In the log, `Esc` clears the time range and keeps the object filter.
 
+With both bounds set, press `O` to see the objects referenced by packets or events in the interval. The **TIME** label shows the active bounds. Object Viewer keeps the last known name, type and position even if an object left view. An ID with no retained state appears as **Unknown**.
+
+Press `Enter` on an object to inspect its last known fields at the end of the range. Object Observer shows events and field changes within the interval, including changes to objects pinned after replay finished. It can use an earlier value to explain the first change. Press `O` to return to the log, then `Esc` to resume the current view. Live pins continue receiving updates while you browse history.
+
 ## Storage
 
 In [recording.toml](recording.toml), `memory_mib` defaults to 128. The recorder uses a quarter of that budget before spilling to disk or stopping in memory mode. `disk_mib` defaults to 512 each for the recording and the TUI cache.

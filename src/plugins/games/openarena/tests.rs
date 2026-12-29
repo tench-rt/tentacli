@@ -919,6 +919,39 @@ async fn corpse_keeps_its_own_id_and_the_original_player_slot() -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "tui")]
+#[tokio::test]
+async fn packet_objects_keep_their_state_when_the_receiver_falls_behind() -> Result<()> {
+    use crate::client::{HandlerOutput, OrderedOutput};
+
+    let ctx = in_game();
+    let (packet, _, _) = decode(
+        &ctx,
+        snapshot(1, 0, 0, |w| {
+            entity_delta(w, 64, &[(11, 1, 8), (17, 1, 19)]);
+        }),
+    )
+    .await?;
+    let output = OrderedOutput::new(
+        super::PLUGIN_LABEL,
+        Arc::new(vec![HandlerOutput::Packets(vec![packet])]),
+    )
+    .capture_objects(&ctx)
+    .await;
+    ctx.write().await.remove::<Session>();
+    let objects = output.objects.unwrap();
+    let (row, fields) = objects[0]
+        .states
+        .iter()
+        .find(|(row, _)| row.id == 64)
+        .unwrap();
+    assert_eq!(row.kind, "Corpse");
+    let state: Value = serde_json::from_slice(fields)?;
+    assert_eq!(state["entity_id"], 64);
+    assert_eq!(state["dead"], true);
+    Ok(())
+}
+
 #[tokio::test]
 async fn obituary_resolves_the_implicit_killer_and_only_links_transmitted_fields() -> Result<()> {
     let ctx = in_game();

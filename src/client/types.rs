@@ -137,6 +137,8 @@ fn next_seq() -> u64 {
 #[derive(Clone)]
 pub struct OrderedOutput {
     seq: u64,
+    #[cfg(feature = "tui")]
+    pub(crate) objects: Option<Arc<Vec<super::objects::PacketObjects>>>,
     #[cfg(any(feature = "tui", feature = "replay"))]
     pub(crate) timestamp_ms: i64,
     pub label: ServerLabel,
@@ -147,6 +149,8 @@ impl OrderedOutput {
     pub fn new(label: ServerLabel, outputs: Arc<Vec<HandlerOutput>>) -> Self {
         Self {
             seq: next_seq(),
+            #[cfg(feature = "tui")]
+            objects: None,
             #[cfg(any(feature = "tui", feature = "replay"))]
             timestamp_ms: chrono::Utc::now().timestamp_millis(),
             label,

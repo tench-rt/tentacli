@@ -7,10 +7,11 @@ use std::time::Instant;
 use super::Exclusions;
 use super::Key;
 use crate::client::{Activity, ActivityTransition, CtxMap, ObjectSource, ServerLabel};
+use crate::plugins::ui::tui::components::log_viewer::{ObjectTrace, TimeRange};
 
 // Bound both the backlog between TUI frames and the scrollback per pin.
 const PENDING: usize = 64;
-const HISTORY: usize = 256;
+pub(super) const HISTORY: usize = 256;
 
 struct Sample {
     at: Instant,
@@ -95,6 +96,8 @@ pub struct Pin {
     pub field_filter: Option<String>,
     history_size: usize,
     feed: Arc<Mutex<Feed>>,
+    // Keep consuming live updates while displaying a historical pin.
+    live: Option<Box<Pin>>,
 }
 
 impl Pin {
@@ -106,9 +109,18 @@ impl Pin {
         temporary: bool,
         show_events: bool,
     ) -> Self {
-        let mut feed = Feed::default();
-        feed.push(state, Utc::now());
-        let mut pin = Self {
+        let mut pin = Self::empty(key, kind, name, temporary, show_events);
+        pin.feed.lock().unwrap().push(state, Utc::now());
+        pin.drain();
+        if !pin.visible {
+            let time = Local::now().format("%H:%M:%S%.3f").to_string();
+            pin.log(&time, "Pinned", "", "Waiting for object".into());
+        }
+        pin
+    }
+
+    fn empty(key: Key, kind: &str, name: String, temporary: bool, show_events: bool) -> Self {
+        Self {
             key,
             temporary,
             kind: kind.into(),
@@ -122,21 +134,97 @@ impl Pin {
             history_scroll: 0,
             field_filter: None,
             history_size: 0,
-            feed: Arc::new(Mutex::new(feed)),
-        };
-        pin.drain();
-        if !pin.visible {
-            let time = Local::now().format("%H:%M:%S%.3f").to_string();
-            pin.log(&time, "Pinned", "", "Waiting for object".into());
+            feed: Arc::default(),
+            live: None,
         }
-        pin
+    }
+
+    pub fn live(&mut self) -> &mut Pin {
+        match self.live {
+            Some(ref mut live) => live,
+            None => self,
+        }
+    }
+
+    pub fn restore(&mut self) {
+        if let Some(live) = self.live.take() {
+            *self = *live;
+        }
+    }
+
+    pub fn historical(
+        &mut self,
+        range: TimeRange,
+        row: Option<&crate::client::ObjectRow>,
+        trace: ObjectTrace,
+        rules: &Exclusions,
+    ) {
+        let mut view = Self::empty(
+            self.key,
+            row.map_or("Unknown", |r| r.kind),
+            row.map(|r| r.name.clone()).unwrap_or_default(),
+            self.temporary,
+            self.events.is_some(),
+        );
+        view.show_events = self.show_events;
+        for (ms, fields) in trace.samples.into_iter().rev() {
+            let value = serde_json::from_slice::<Value>(&fields).ok().map(Arc::new);
+            if value.is_none() && !view.visible {
+                continue;
+            }
+            let Some(time) = DateTime::from_timestamp_millis(ms) else {
+                continue;
+            };
+            let stamp = time
+                .with_timezone(&Local)
+                .format("%H:%M:%S%.3f")
+                .to_string();
+            let first = value.is_some() && view.fields.is_empty() && view.history.is_empty();
+            view.apply(
+                Sample {
+                    at: Instant::now(),
+                    time,
+                    value,
+                },
+                &stamp,
+            );
+            // A baseline provides field values, not an event at the time of pinning.
+            if first || !range.contains(ms) {
+                view.history.clear();
+                view.history_size = 0;
+            }
+        }
+        for field in &mut view.fields {
+            field.changed = None;
+        }
+        for (ms, event) in trace.events.into_iter().rev() {
+            if let Some(time) = DateTime::<Utc>::from_timestamp_millis(ms) {
+                view.record(
+                    &time
+                        .with_timezone(&Local)
+                        .format("%H:%M:%S%.3f")
+                        .to_string(),
+                    &event,
+                    rules,
+                );
+            }
+        }
+        if self.live.is_some() {
+            view.field_filter = self.field_filter.take();
+            view.history_scroll = self.history_scroll;
+        }
+        let previous = std::mem::replace(self, view);
+        self.live = Some(match previous.live {
+            Some(live) => live,
+            None => Box::new(previous),
+        });
     }
 
     // The context lock covers only the lookup and enqueue. The TUI computes
     // field changes and formats history after releasing the queue lock.
     pub fn capture(&self, source: ObjectSource) -> impl Fn(ServerLabel, &CtxMap) + use<> {
         let (label, id) = self.key;
-        let feed = self.feed.clone();
+        let feed = self.live.as_deref().unwrap_or(self).feed.clone();
         move |updated, ctx| {
             if label == updated {
                 let state = (source.inspect)(ctx, id);

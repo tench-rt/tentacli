@@ -23,11 +23,13 @@ async fn help_scrolls_resizes_and_consumes_keys_without_moving_the_log() {
     for width in [14, 24, 40, 80, 120, 160] {
         let screen = draw(&mut app, width, 16);
         assert!(
-            screen.lines().last().unwrap().contains("F1/?  Help"),
+            screen.lines().last().unwrap().contains("F1  Help"),
             "{screen}"
         );
     }
     input(&mut app, KeyCode::Char('?')).await;
+    assert!(app.help.is_none());
+    input(&mut app, KeyCode::F(1)).await;
     let top = draw(&mut app, 68, 16);
     assert!(top.contains("Keyboard shortcuts") && top.contains("Log Viewer"));
     assert!(!top.contains("Activity"));
@@ -65,7 +67,7 @@ async fn help_scrolls_resizes_and_consumes_keys_without_moving_the_log() {
     input(&mut app, KeyCode::End).await;
     let end = draw(&mut app, 68, 16);
     assert!(
-        end.contains("F1/?") && end.contains("Show shortcuts"),
+        end.contains("F1") && end.contains("Show shortcuts"),
         "{end}"
     );
     assert!(
@@ -91,6 +93,8 @@ async fn help_scrolls_resizes_and_consumes_keys_without_moving_the_log() {
     }
     add(&mut app, "no-source", "LIVE", json!({"value": 3})).await;
     input(&mut app, KeyCode::Char('?')).await;
+    assert!(app.help.is_some());
+    input(&mut app, KeyCode::F(1)).await;
     assert!(!app.shutdown.is_cancelled() && app.help.is_none());
     assert!(!app.objects.holds_focus() && !app.json_navigator.holds_focus());
     assert_eq!(app.log_viewer.history.retained(), 3);
@@ -148,7 +152,7 @@ async fn help_does_not_confirm_a_server_choice() {
         .unwrap();
     flush(&mut app).await;
     check_section(&mut app, "Server choices").await;
-    input(&mut app, KeyCode::Char('?')).await;
+    input(&mut app, KeyCode::F(1)).await;
     let screen = buffer(&mut app, 120, 32);
     let choices = center(
         screen.area,
@@ -175,7 +179,7 @@ async fn help_keeps_the_save_filename_editable() {
     )
     .unwrap();
     app.save.recorder = Some(recorder.clone());
-    input(&mut app, KeyCode::Char('?')).await;
+    input(&mut app, KeyCode::F(1)).await;
     input(&mut app, KeyCode::End).await;
     input(&mut app, KeyCode::Up).await;
     let screen = buffer(&mut app, 120, 32);
@@ -185,6 +189,23 @@ async fn help_keeps_the_save_filename_editable() {
             .iter()
             .any(|c| c.symbol() == "┏" && c.fg == Group::Save.color())
     );
+    let wide = draw(&mut app, 120, 38);
+    let rows = wide.lines().collect::<Vec<_>>();
+    let index = |text: &str| rows.iter().position(|line| line.contains(text)).unwrap();
+    assert!(index("session.ten") < index("Keyboard shortcuts"), "{wide}");
+    assert!(
+        index("Log Viewer") >= index("Keyboard shortcuts") + 2,
+        "{wide}"
+    );
+    assert_eq!(index("Global") - index("Log Viewer"), 18, "{wide}");
+    assert_eq!(index("Global") - index("› Save session"), 2, "{wide}");
+    input(&mut app, KeyCode::Up).await;
+    let time = draw(&mut app, 120, 38);
+    assert_eq!(
+        time.lines().position(|l| l.contains("Keyboard shortcuts")),
+        Some(index("Keyboard shortcuts"))
+    );
+    input(&mut app, KeyCode::Down).await;
     input(&mut app, KeyCode::Enter).await;
     input(&mut app, KeyCode::Esc).await;
     assert!(!app.save.open);
@@ -195,6 +216,16 @@ async fn help_keeps_the_save_filename_editable() {
         input(&mut app, KeyCode::Char(ch)).await;
     }
     check_section(&mut app, "Save session").await;
+    input(&mut app, KeyCode::F(1)).await;
+    for height in [16, 24, 32, 40] {
+        let screen = draw(&mut app, 120, height);
+        let (preview, _) = screen.split_once("Keyboard shortcuts").unwrap();
+        assert!(
+            preview.contains("File") && preview.contains("what?"),
+            "{screen}"
+        );
+    }
+    input(&mut app, KeyCode::Esc).await;
     let screen = draw(&mut app, 120, 22);
     assert!(app.save.open && screen.contains("what?") && screen.contains("F1  Help"));
     input(&mut app, KeyCode::Esc).await;
@@ -247,7 +278,7 @@ async fn help_highlights_only_the_selected_panel_and_leaves_global_unstyled() {
         assert_eq!(corner.fg, group.color());
     };
 
-    input(&mut app, KeyCode::Char('?')).await;
+    input(&mut app, KeyCode::F(1)).await;
     let screen = buffer(&mut app, width, height);
     check_frame(&screen, log, Group::Log);
     assert_eq!(screen[packet], original[packet]);
@@ -298,7 +329,7 @@ async fn help_highlights_only_the_selected_panel_and_leaves_global_unstyled() {
     }
     input(&mut app, KeyCode::End).await;
     let screen = buffer(&mut app, width, height);
-    let popup = Help::layout(original.area, objects);
+    let popup = app.help.as_ref().unwrap().layout(original.area, objects);
     for pos in original.area.positions() {
         // The footer hides unavailable actions while help is open.
         if !popup.contains(pos) && pos.y < height - 1 {
@@ -312,7 +343,7 @@ async fn help_highlights_only_the_selected_panel_and_leaves_global_unstyled() {
 #[tokio::test]
 async fn help_preserves_each_tabs_page_and_keeps_all_shortcuts_reachable() {
     let mut app = app().await;
-    input(&mut app, KeyCode::Char('?')).await;
+    input(&mut app, KeyCode::F(1)).await;
     input(&mut app, KeyCode::Tab).await;
     input(&mut app, KeyCode::Tab).await;
     input(&mut app, KeyCode::Tab).await;

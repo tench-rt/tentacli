@@ -110,6 +110,34 @@ fn inspect(world: &World, id: u64) -> Option<Value> {
     Some(card)
 }
 
+fn add_rows(rows: &mut Vec<ObjectRow>, world: &World, id: u64, row: &Value) {
+    let Some(kind) = kind(row) else { return };
+    let position = row["x"]
+        .as_f64()
+        .zip(row["y"].as_f64())
+        .map(|(x, y)| [x as f32, y as f32, 0.0]);
+    let mut object = ObjectRow {
+        id,
+        kind,
+        name: display_name(world, row),
+        position,
+    };
+    if kind == "Building" {
+        resources::list(rows, row, &mut object);
+    }
+    rows.push(object);
+}
+
+// Historical inspection must not reprioritize live building requests.
+pub(super) fn lookup(ctx: &CtxMap, id: u64) -> Option<(ObjectRow, Value)> {
+    let world = ctx.get::<World>()?;
+    let parent = resources::owner(id).unwrap_or(id);
+    let mut rows = Vec::new();
+    add_rows(&mut rows, world, parent, world.objects.get(&parent)?);
+    let row = rows.into_iter().find(|r| r.id == id)?;
+    Some((row, inspect(world, id)?))
+}
+
 pub(super) fn source() -> ObjectSource {
     ObjectSource {
         list: |ctx| {
@@ -118,21 +146,7 @@ pub(super) fn source() -> ObjectSource {
             };
             let mut rows = Vec::with_capacity(world.objects.len());
             for (&id, row) in &world.objects {
-                let Some(kind) = kind(row) else { continue };
-                let position = row["x"]
-                    .as_f64()
-                    .zip(row["y"].as_f64())
-                    .map(|(x, y)| [x as f32, y as f32, 0.0]);
-                let mut object = ObjectRow {
-                    id,
-                    kind,
-                    name: display_name(world, row),
-                    position,
-                };
-                if kind == "Building" {
-                    resources::list(&mut rows, row, &mut object);
-                }
-                rows.push(object);
+                add_rows(&mut rows, world, id, row);
             }
             rows
         },

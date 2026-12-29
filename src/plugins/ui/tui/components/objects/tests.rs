@@ -1020,3 +1020,168 @@ async fn values_taller_than_the_pane_can_be_read_before_moving_to_the_next_field
         "{resized}"
     );
 }
+
+mod timeline {
+    use super::*;
+    use crate::client::objects::PacketObjects;
+    use crate::plugins::ui::tui::components::app::OutputItem;
+    use crate::plugins::ui::tui::components::log_viewer::{LogViewer, TimeRange};
+
+    async fn record(objects: &mut Objects, log: &mut LogViewer, ms: i64, id: u64) {
+        let mut packet = Packet::default();
+        packet.set_json(json!({"id":id}).to_string());
+        let activity = PacketActivity {
+            events: vec![Activity {
+                kind: "UPDATE",
+                text: format!("At {ms}"),
+                objects: vec![id],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let frame = PacketObjects::capture(
+            objects.sources["game"],
+            None,
+            &packet,
+            activity,
+            &objects.context,
+        )
+        .await;
+        log.push(objects, "game", ms, OutputItem::Packet(packet), Some(frame))
+            .await;
+    }
+
+    async fn finish(objects: &mut Objects, log: &LogViewer) {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                objects.sync_range(log);
+                if objects
+                    .timeline
+                    .as_ref()
+                    .is_none_or(|t| t.pending.is_none())
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(objects.timeline.as_ref().is_none_or(|t| t.error.is_none()));
+    }
+
+    #[tokio::test]
+    async fn time_range_preserves_removed_rows_and_historical_pins_while_live_keeps_running() {
+        let mut objects = browser();
+        let mut log = LogViewer::default();
+        objects.activity_sources.insert("game");
+        key(&mut objects, KeyCode::Char(' ')).await;
+        record(&mut objects, &mut log, 1, 11).await;
+        record(&mut objects, &mut log, 2, 22).await;
+        for hp in [45, 28] {
+            update(&objects, |world| {
+                world.get_mut(&11).unwrap()["stats"]["hp"] = hp.into()
+            });
+            record(&mut objects, &mut log, 3, 11).await;
+        }
+        update(&objects, |world| {
+            world.remove(&11);
+        });
+        record(&mut objects, &mut log, 4, 11).await;
+        update(&objects, |world| {
+            world.insert(11, json!({"name":"Future", "stats":{"hp":100}}));
+        });
+        record(&mut objects, &mut log, 5, 11).await;
+        log.set_range(Some(TimeRange { start: 3, end: 4 }));
+        finish(&mut objects, &log).await;
+        let screen = draw(&mut objects, 125, 22);
+        assert!(
+            screen.contains(" TIME ") && screen.contains("Keeper"),
+            "{screen}"
+        );
+        assert!(!screen.contains("Future") && !screen.contains("Silver key"));
+        assert_eq!(objects.rows.len(), 1);
+        let pin = &objects.pins[0];
+        assert!(!pin.visible);
+        assert_eq!(pin.history.len(), 3);
+        assert_eq!(pin.history[0].action, "Removed");
+        assert_eq!(pin.history[1].text, "45 → 28");
+        assert_eq!(pin.history[2].text, "70 → 45");
+        assert_eq!(pin.entries().len(), 3);
+        assert_eq!(pin.entries()[0].text, "At 4");
+        assert_eq!(pin.entries()[2].text, "At 3");
+
+        update(&objects, |world| {
+            world.get_mut(&11).unwrap()["stats"]["hp"] = 99.into()
+        });
+        record(&mut objects, &mut log, 6, 11).await;
+        objects.tick();
+        finish(&mut objects, &log).await;
+        assert_eq!(objects.pins[0].name, "Keeper");
+        assert_eq!(objects.pins[0].history.len(), 3);
+        log.set_range(None);
+        finish(&mut objects, &log).await;
+        assert_eq!(objects.rows.len(), 2);
+        let pin = &objects.pins[0];
+        assert_eq!(pin.name, "Future");
+        assert_eq!(pin.history[0].text, "100 → 99");
+        assert_eq!(pin.entries()[0].text, "At 6");
+    }
+
+    #[tokio::test]
+    async fn pin_after_removal_uses_the_pre_range_state_until_a_session_boundary() {
+        let mut objects = browser();
+        let mut log = LogViewer::default();
+        record(&mut objects, &mut log, 1, 11).await;
+        update(&objects, |world| {
+            world.remove(&11);
+        });
+        record(&mut objects, &mut log, 2, 11).await;
+        log.set_range(Some(TimeRange { start: 2, end: 2 }));
+        finish(&mut objects, &log).await;
+        assert_eq!(objects.rows[0].object.name, "Keeper");
+        key(&mut objects, KeyCode::Enter).await;
+        finish(&mut objects, &log).await;
+        assert!(objects.observing);
+        let pin = &objects.pins[0];
+        assert_eq!(pin.history.len(), 1);
+        assert_eq!(pin.history[0].action, "Removed");
+        assert!(
+            pin.fields
+                .iter()
+                .any(|f| f.path == "stats.hp" && f.value == "70")
+        );
+
+        log.history.reset_session("game");
+        record(&mut objects, &mut log, 3, 11).await;
+        log.set_range(Some(TimeRange { start: 3, end: 3 }));
+        finish(&mut objects, &log).await;
+        assert!(objects.rows[0].object.name.is_empty());
+        assert!(objects.pins[0].fields.is_empty());
+        assert!(objects.pins[0].history.is_empty());
+    }
+
+    #[tokio::test]
+    async fn changing_ranges_discards_stale_results_and_tracks_new_in_range_rows() {
+        let mut objects = browser();
+        let mut log = LogViewer::default();
+        record(&mut objects, &mut log, 1, 11).await;
+        log.set_range(Some(TimeRange { start: 1, end: 1 }));
+        objects.sync_range(&log);
+        log.set_range(Some(TimeRange { start: 2, end: 3 }));
+        finish(&mut objects, &log).await;
+        assert!(objects.rows.is_empty());
+        record(&mut objects, &mut log, 3, 22).await;
+        record(&mut objects, &mut log, 4, 11).await;
+        finish(&mut objects, &log).await;
+        assert_eq!(objects.rows.len(), 1);
+        assert_eq!(objects.rows[0].key(), ("game", 22));
+        key(&mut objects, KeyCode::Enter).await;
+        finish(&mut objects, &log).await;
+        let screen = draw(&mut objects, 125, 22);
+        assert!(
+            screen.contains("At range end") && !screen.contains("● Live"),
+            "{screen}"
+        );
+    }
+}

@@ -192,7 +192,7 @@ impl Objects {
             self.watch_pins(&mut ctx);
         }
         for pin in &mut self.pins[retained..] {
-            pin.drain();
+            pin.live().drain();
         }
         self.refresh();
         if clear_filter {

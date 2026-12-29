@@ -74,24 +74,30 @@ fn kind(object: &Object) -> &'static str {
     }
 }
 
+fn row(object: &Object, names: Option<&super::ObjectNameRegistry>) -> ObjectRow {
+    ObjectRow {
+        id: object.guid.0,
+        kind: kind(object),
+        name: names
+            .and_then(|names| names.name_for(object))
+            .map(str::to_owned)
+            .or_else(|| object.entry_id().map(|entry| format!("Entry #{entry}")))
+            .unwrap_or_default(),
+        position: object.position().map(|point| [point.x, point.y, point.z]),
+    }
+}
+
 fn list(ctx: &CtxMap) -> Vec<ObjectRow> {
     let Some(objects) = objects(ctx) else {
         return Vec::new();
     };
     let names = object_names(ctx);
-    objects
-        .values()
-        .map(|object| ObjectRow {
-            id: object.guid.0,
-            kind: kind(object),
-            name: names
-                .and_then(|names| names.name_for(object))
-                .map(str::to_owned)
-                .or_else(|| object.entry_id().map(|entry| format!("Entry #{entry}")))
-                .unwrap_or_default(),
-            position: object.position().map(|point| [point.x, point.y, point.z]),
-        })
-        .collect()
+    objects.values().map(|object| row(object, names)).collect()
+}
+
+pub(in super::super) fn lookup(ctx: &CtxMap, id: u64) -> Option<(ObjectRow, Value)> {
+    let object = objects(ctx)?.get(&PackedGuid(id))?;
+    Some((row(object, object_names(ctx)), inspect(ctx, id)?))
 }
 
 fn inspect(ctx: &CtxMap, id: u64) -> Option<Value> {

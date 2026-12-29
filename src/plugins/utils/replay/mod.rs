@@ -126,6 +126,8 @@ impl Player {
     async fn publish(&self, label: ServerLabel, outputs: Vec<HandlerOutput>) -> Result<()> {
         let mut output = OrderedOutput::new(label, Arc::new(outputs));
         output.timestamp_ms = self.timestamp;
+        #[cfg(feature = "tui")]
+        let output = output.capture_objects(&self.context).await;
         self.tx
             .broadcast(output)
             .await

@@ -106,6 +106,32 @@ async fn app() -> App {
     app_with_context(SharedContext::default()).await
 }
 
+impl App {
+    async fn append(
+        &mut self,
+        label: ServerLabel,
+        timestamp: i64,
+        items: Vec<OutputItem>,
+    ) -> anyhow::Result<()> {
+        if self.ingest(label, timestamp, items).await {
+            let selected = self.log_viewer.selected();
+            self.show_selection(selected).await?;
+        }
+        Ok(())
+    }
+
+    async fn ingest(&mut self, label: ServerLabel, timestamp: i64, items: Vec<OutputItem>) -> bool {
+        let mut moved = false;
+        for item in items {
+            moved |= self
+                .log_viewer
+                .push(&mut self.objects, label, timestamp, item, None)
+                .await;
+        }
+        moved
+    }
+}
+
 async fn app_with_context(context: SharedContext) -> App {
     let mut app = App::new("TENTACLI");
     app.objects = Objects::new(context);

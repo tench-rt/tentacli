@@ -390,23 +390,25 @@ fn game_position(game: &GameState, fields: &Fields) -> Option<[f32; 3]> {
     }
 }
 
+fn object_row(game: &GameState, id: u16, fields: &Fields, player: bool) -> ObjectRow {
+    let (kind, name) = game.describe(id, fields, player);
+    ObjectRow {
+        id: id.into(),
+        kind,
+        name,
+        position: if player {
+            Some(position(fields))
+        } else {
+            game_position(game, fields)
+        },
+    }
+}
+
 fn list(ctx: &CtxMap) -> Vec<ObjectRow> {
     let Some((game, snapshot)) = current(ctx) else {
         return Vec::new();
     };
-    let row = |id: u16, fields: &Fields, player: bool| {
-        let (kind, name) = game.describe(id, fields, player);
-        ObjectRow {
-            id: id.into(),
-            kind,
-            name,
-            position: if player {
-                Some(position(fields))
-            } else {
-                game_position(game, fields)
-            },
-        }
-    };
+    let row = |id, fields: &Fields, player| object_row(game, id, fields, player);
     let followed = followed_id(&snapshot.player).filter(|&id| id != game.client_id);
     let mut rows =
         Vec::with_capacity(snapshot.entities.len() + 1 + usize::from(followed.is_some()));
@@ -420,6 +422,21 @@ fn list(ctx: &CtxMap) -> Vec<ObjectRow> {
         }
     }
     rows
+}
+
+pub(super) fn lookup(ctx: &CtxMap, id: u64) -> Option<(ObjectRow, Value)> {
+    let (game, snapshot) = current(ctx)?;
+    let id = u16::try_from(id).ok()?;
+    let player = id == game.client_id || followed_id(&snapshot.player) == Some(id);
+    let fields = if player {
+        &snapshot.player
+    } else {
+        snapshot.entities.get(&id)?.as_ref()
+    };
+    Some((
+        object_row(game, id, fields, player),
+        inspect(ctx, id.into())?,
+    ))
 }
 
 fn inspect(ctx: &CtxMap, id: u64) -> Option<Value> {

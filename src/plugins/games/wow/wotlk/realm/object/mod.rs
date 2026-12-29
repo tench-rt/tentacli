@@ -23,6 +23,7 @@ pub use names::{
     CreatureIdentity, GameObjectIdentity, ItemIdentity, ObjectNameRegistry, PetIdentity,
     PlayerIdentity,
 };
+pub(super) use source::lookup;
 pub use source::source;
 pub use types::packed_guid::PackedGuid;
 pub use types::unit::{Class, Gender, PowerType, Race};

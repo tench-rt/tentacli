@@ -12,6 +12,7 @@ mod shortcuts;
 mod table;
 #[cfg(test)]
 mod tests;
+mod timeline;
 
 use crate::client::prelude::*;
 use crate::client::{PluginLoader, SharedContext};
@@ -71,6 +72,7 @@ pub struct Objects {
     dirty: bool,
     refreshed: Option<Instant>,
     rows: Vec<Row>,
+    timeline: Option<timeline::Timeline>,
     kinds: Vec<(&'static str, usize)>,
     kind: Option<&'static str>,
     selected: usize,
@@ -115,13 +117,15 @@ impl Objects {
     }
 
     pub fn invalidate(&mut self) {
-        self.dirty = true;
+        if self.timeline.is_none() {
+            self.dirty = true;
+        }
     }
 
     pub fn record(&mut self, label: ServerLabel, time: &str, event: &Activity) {
         for pin in &mut self.pins {
             if pin.key.0 == label && event.objects.contains(&pin.key.1) {
-                pin.record(time, event, &self.exclusions);
+                pin.live().record(time, event, &self.exclusions);
             }
         }
     }
@@ -129,6 +133,9 @@ impl Objects {
     pub fn refilter_events(&mut self) {
         for pin in &mut self.pins {
             pin.refilter(&self.exclusions);
+            if self.timeline.is_some() {
+                pin.live().refilter(&self.exclusions);
+            }
         }
     }
 
@@ -161,7 +168,7 @@ impl Objects {
 
     pub fn tick(&mut self) {
         for pin in &mut self.pins {
-            pin.drain();
+            pin.live().drain();
         }
         if self.opened && !self.observing && !self.show_excluded {
             self.refresh_if_due();
@@ -180,6 +187,10 @@ impl Objects {
     }
 
     fn refresh(&mut self) {
+        if let Some(rows) = self.historical_rows() {
+            self.update_rows(rows);
+            return;
+        }
         self.dirty = true;
         let Ok(ctx) = self.context.try_read() else {
             return;
@@ -351,7 +362,7 @@ impl Objects {
             // Take the initial state and subscribe under the same lock.
             let mut ctx = self.context.write().await;
             let state = (self.sources[&key.0].inspect)(&ctx, key.1);
-            if !temporary && state.is_none() {
+            if !temporary && state.is_none() && self.timeline.is_none() {
                 self.dirty = true;
                 return;
             }
@@ -362,7 +373,7 @@ impl Objects {
                 .find(|row| row.key() == key)
                 .map(|row| (row.object.kind, row.object.name.clone()))
                 .unwrap_or(("Object", String::new()));
-            let pin = Pin::new(
+            let mut pin = Pin::new(
                 key,
                 kind,
                 name,
@@ -370,6 +381,15 @@ impl Objects {
                 temporary,
                 self.activity_sources.contains(key.0),
             );
+            if let Some(timeline) = &mut self.timeline {
+                timeline.pins.remove(&key);
+                pin.historical(
+                    timeline.range,
+                    timeline.rows.get(&key),
+                    Default::default(),
+                    &self.exclusions,
+                );
+            }
             if self.exclusions.hides(key, &pin.kind) {
                 return;
             }
@@ -488,7 +508,7 @@ impl EventHandler<KeyEvent> for Objects {
                 return Ok(vec![]);
             }
             // Typing never waits for a writer, but Enter needs the latest query's results.
-            if self.rows.is_empty() && self.dirty {
+            if self.rows.is_empty() && self.dirty && self.timeline.is_none() {
                 let rows = self.list_rows(&*self.context.read().await);
                 self.update_rows(rows);
             }

@@ -116,7 +116,8 @@ impl Dialog {
                 .borders(Borders::TOP)
                 .border_style(Style::new().fg(DIVIDER))
         };
-        let mut y = body.y + u16::from(space >= 4);
+        // Keep the tab strip fixed when the number of options changes.
+        let mut y = body.y;
         if tabs > 0 {
             let labels: Vec<_> = self.tabs.iter().map(|tab| tab.label()).collect();
             self.strip.render(frame, line(y), &labels, self.active);

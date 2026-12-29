@@ -96,12 +96,18 @@ impl ActivityLog {
         }
     }
 
-    pub fn push(&mut self, label: ServerLabel, packet: &Packet) -> PacketActivity {
-        let Some(source) = self.sources.get(label) else {
-            return PacketActivity::default();
+    pub fn push(
+        &mut self,
+        label: ServerLabel,
+        packet: &Packet,
+        captured: Option<PacketActivity>,
+    ) -> PacketActivity {
+        let activity = match (captured, self.sources.get(label)) {
+            (Some(activity), _) => activity,
+            (None, Some(source)) => source(packet),
+            (None, None) => return PacketActivity::default(),
         };
-        self.available = true;
-        let activity = source(packet);
+        self.available |= self.sources.contains_key(label) || !activity.events.is_empty();
         if let Some(key) = activity.traffic {
             let samples = self.traffic.entry(key).or_default();
             let now = Instant::now();

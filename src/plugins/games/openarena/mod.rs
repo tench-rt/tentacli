@@ -159,6 +159,10 @@ impl ProcessorPlugin for Processors {
         PLUGIN_LABEL
     }
 
+    fn object_lookup(&self) -> Option<ObjectLookup> {
+        Some(world::lookup)
+    }
+
     fn object_source(&self) -> Option<ObjectSource> {
         Some(world::source())
     }

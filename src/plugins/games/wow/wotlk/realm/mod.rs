@@ -106,6 +106,10 @@ impl ProcessorPlugin for Processors {
         Some(gameplay::collect)
     }
 
+    fn object_lookup(&self) -> Option<ObjectLookup> {
+        Some(object::lookup)
+    }
+
     fn object_source(&self) -> Option<ObjectSource> {
         Some(object::source())
     }

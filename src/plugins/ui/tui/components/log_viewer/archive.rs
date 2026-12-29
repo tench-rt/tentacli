@@ -4,7 +4,7 @@
 use anyhow::{Context, Result, ensure};
 use bincode::Options;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::File;
 use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 use std::sync::{Arc, Mutex};
@@ -19,6 +19,7 @@ use crate::plugins::utils::session::{self, ten};
 struct Lookup {
     // One count per distinct ID in a page. An ID in two fields is one packet.
     packets: BTreeMap<(u16, u64), usize>,
+    states: BTreeSet<(u16, u64)>,
     events: BTreeMap<(u16, Participants, Option<Participants>), usize>,
 }
 
@@ -115,7 +116,7 @@ impl Packed {
             // Do not spill login payloads or unregistered protocol data. Keep
             // the packet's place in the log without persisting its credentials.
             let redacted;
-            let item = match &row.item {
+            let (item, states) = match &row.item {
                 OutputItem::Packet(p)
                     if filters.get(row.label).is_none_or(|allowed| !allowed(p)) =>
                 {
@@ -124,11 +125,14 @@ impl Packed {
                     summary.set_packet_name(p.metadata.packet_name.clone());
                     summary.set_json(r#"{"history":"Private payload omitted"}"#.into());
                     redacted = OutputItem::Packet(summary);
-                    &redacted
+                    (&redacted, &[][..])
                 }
-                item => item,
+                item => (item, row.states.as_slice()),
             };
-            let data = codec().serialize(&(row.timestamp, item, &row.ids))?;
+            lookup
+                .states
+                .extend(states.iter().map(|state| (key, state.id)));
+            let data = codec().serialize(&(row.timestamp, item, &row.ids, states))?;
             writer.push(ten::Record {
                 elapsed_ms: index as u64,
                 stream: key,
@@ -171,15 +175,31 @@ impl Location {
         (self.data_size + self.index_size) as u64
     }
 
+    fn lookup(&self) -> Result<Lookup> {
+        Ok(codec().deserialize(&self.read(self.offset, self.index_size)?)?)
+    }
+
+    // Unknown references can otherwise force a decode of the entire archive
+    // just to find a last known state preceding a short, recent interval.
+    pub fn has_state(
+        &self,
+        labels: &[ServerLabel],
+        missing: &BTreeSet<(ServerLabel, u64)>,
+    ) -> Result<bool> {
+        Ok(self.lookup()?.states.iter().any(|&(label, id)| {
+            labels
+                .get(label as usize)
+                .is_some_and(|&label| missing.contains(&(label, id)))
+        }))
+    }
+
     pub fn count(
         &self,
         query: &Query,
         labels: &[ServerLabel],
         total: [usize; 2],
     ) -> Result<Counts> {
-        let bytes = self.read(self.offset, self.index_size)?;
-        let lookup: Lookup = codec().deserialize(&bytes)?;
-        Ok(lookup.count(query, labels, total))
+        Ok(self.lookup()?.count(query, labels, total))
     }
 
     pub fn load(&self, labels: &[ServerLabel], activity: &ActivityLog) -> Result<Page> {
@@ -188,7 +208,7 @@ impl Location {
         let mut page = Page::default();
         for index in 0..reader.index().len() {
             for entry in reader.read_block(index)?.records() {
-                let (timestamp, item, ids): (i64, OutputItem, Vec<u64>) =
+                let (timestamp, item, ids, states): (i64, OutputItem, Vec<u64>, Vec<_>) =
                     codec().deserialize(entry.data)?;
                 let label = *labels
                     .get(entry.stream as usize)
@@ -203,6 +223,7 @@ impl Location {
                     item,
                     ids,
                     events,
+                    states,
                 };
                 page.bytes += row.cost();
                 page.rows.push(row);

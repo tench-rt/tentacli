@@ -34,6 +34,16 @@ pub struct Inspector {
 }
 
 impl Inspector {
+    pub(super) fn lookup(ctx: &CtxMap, id: u64) -> Option<(crate::client::ObjectRow, Value)> {
+        let inspector = ctx.get::<Self>()?;
+        let id = id.try_into().ok()?;
+        let catalog = inspector.catalog();
+        Some((
+            inspector.objects.row(id, catalog)?,
+            inspector.objects.inspect(id, catalog)?,
+        ))
+    }
+
     pub fn source() -> ObjectSource {
         ObjectSource {
             type_label: |key, value| {

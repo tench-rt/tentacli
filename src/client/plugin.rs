@@ -142,6 +142,18 @@ async fn publish(output: &Broadcast, label: ServerLabel, outputs: Vec<HandlerOut
         .await;
 }
 
+async fn publish_packet_output(
+    output: &Broadcast,
+    label: ServerLabel,
+    payload: HandlerOutput,
+    _context: &SharedContext,
+) {
+    let event = OrderedOutput::new(label, Arc::new(vec![payload]));
+    #[cfg(feature = "tui")]
+    let event = event.capture_objects(_context).await;
+    let _ = output.broadcast(event).await;
+}
+
 async fn message(output: &Broadcast, label: ServerLabel, text: String) {
     publish(
         output,
@@ -571,10 +583,11 @@ where
                                 .await?;
                         }
                     }
-                    publish(
+                    publish_packet_output(
                         &output,
                         self.label(),
-                        vec![HandlerOutput::Packets(vec![packet])],
+                        HandlerOutput::Packets(vec![packet]),
+                        &context,
                     )
                     .await;
                     outcome?;
@@ -780,7 +793,7 @@ where
                     .await?
                     .map_err(|_| AttemptError::Command(Echo::Drop))?;
             }
-            publish(broadcast_tx, self.label(), vec![output]).await;
+            publish_packet_output(broadcast_tx, self.label(), output, context).await;
             if let Some(callback) = choice {
                 for reply in callback(control.choice().await?)?.into_iter().rev() {
                     queue.push_front(reply);
@@ -1011,7 +1024,7 @@ impl Activity {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct PacketActivity {
     pub events: Vec<Activity>,
     /// An object name learned from this packet, without an extra event row.
@@ -1023,6 +1036,9 @@ pub struct PacketActivity {
 /// Project the packet as received. The live context may already be newer.
 pub type ActivitySource = fn(&Packet) -> PacketActivity;
 
+/// Read a single row and its fields without the side effects of interactive inspection.
+pub type ObjectLookup = fn(&CtxMap, u64) -> Option<(crate::client::ObjectRow, serde_json::Value)>;
+
 // this is the part of the NetworkPlugin
 // this plugin allows to add 3rd-party processors to the same label
 pub trait ProcessorPlugin: Sync {
@@ -1031,6 +1047,12 @@ pub trait ProcessorPlugin: Sync {
     fn label(&self) -> ServerLabel;
 
     fn object_source(&self) -> Option<ObjectSource> {
+        None
+    }
+
+    /// Optional fast path for packet history. Without it, the viewer filters
+    /// the regular list and inspects just the referenced IDs.
+    fn object_lookup(&self) -> Option<ObjectLookup> {
         None
     }
 

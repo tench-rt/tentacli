@@ -219,20 +219,21 @@ impl Save {
             .padding(Padding::horizontal(2))
             .title(" Save session ")
             .title_bottom(keys);
-        frame.render_widget(Clear, area);
-        frame.render_widget(
-            Paragraph::new(vec![
+        let mut lines = Vec::new();
+        if area.height >= 8 {
+            lines.extend([
                 Line::from(source).bold().fg(HEADER_FG),
                 Line::from(detail).fg(MUTED),
                 Line::default(),
-                Line::from("File").fg(PIN_FG),
-                Line::from(field),
-                Line::default(),
-                Line::from(status),
-                Line::from("Existing files are never overwritten.").fg(MUTED),
-            ])
-            .block(box_style),
-            area,
-        );
+            ]);
+        }
+        lines.extend([Line::from("File").fg(PIN_FG), Line::from(field)]);
+        if area.height >= 10 {
+            lines.push(Line::default());
+        }
+        lines.push(Line::from(status));
+        lines.push(Line::from("Existing files are never overwritten.").fg(MUTED));
+        frame.render_widget(Clear, area);
+        frame.render_widget(Paragraph::new(lines).block(box_style), area);
     }
 }

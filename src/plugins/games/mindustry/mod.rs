@@ -154,6 +154,10 @@ impl NetworkPlugin for MindustryPlugin {
 pub struct Processors;
 
 impl ProcessorPlugin for Processors {
+    fn object_lookup(&self) -> Option<ObjectLookup> {
+        Some(objects::lookup)
+    }
+
     fn object_source(&self) -> Option<ObjectSource> {
         Some(objects::source())
     }
