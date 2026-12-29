@@ -1,23 +1,11 @@
-//! Built-in plugins.
-//!
-//! This module contains first-party plugins shipped with Tentacli.
-//!
-//! - `wow` — World of Warcraft protocol implementations
-//! - `core` — Core system plugin (request handling, echo dispatch, shutdown wiring)
-//! - `tui` — Terminal UI frontend (feature: `tui`)
-//! - `dbg_ui` — Debug UI frontend (feature: `dbg-ui`)
-//! - `replay` — Offline packet replay plugin.
-//!   Replays packets from TrinityCore/MaNGOS-style `World.log` files
-//!   through the normal processing pipeline.
-//! - `websocket` — Broadcasts TUI-visible output to WebSocket clients.
+//! Built-in plugins grouped like the Cargo features.
 
-pub mod core;
-#[cfg(feature = "dbg-ui")]
-pub mod dbg_ui;
-#[cfg(feature = "replay")]
-pub mod replay;
-#[cfg(feature = "tui")]
-pub mod tui;
-#[cfg(feature = "websocket")]
-pub mod websocket;
-pub mod wow;
+pub mod games;
+pub mod ui;
+pub mod utils;
+
+// Keep the original public module paths for downstream plugins.
+pub use games::*;
+#[cfg(any(feature = "tui", feature = "dbg-ui"))]
+pub use ui::*;
+pub use utils::*;

@@ -1,0 +1,10 @@
+# temporary spills to a private file and removes it on exit.
+# persistent records to directory. memory expires old UI pages instead of spilling.
+mode = "temporary"
+# In-memory budget for history and recording buffers (MiB).
+memory_mib = 128
+# Separate limits for the recording and temporary TUI cache (MiB each).
+# At capacity, recording stops and the TUI expires its oldest cached pages.
+disk_mib = 512
+# Default directory for persistent recordings and Ctrl+S copies.
+directory = "."

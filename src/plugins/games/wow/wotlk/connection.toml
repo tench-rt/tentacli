@@ -1,0 +1,39 @@
+# NOTE:
+# Avoid modifying this config directly if it is tracked in a public repository.
+# Use ConfigParser mechanisms to define a private/local override instead.
+#
+# See the tentacli github wiki for more detailed information.
+[connection]
+# host must be in host:port format; domains are supported, e.g. "logon.my-server.com:3724"
+host = "127.0.0.1:3724"
+account_name = "test"
+password = "test"
+
+[game]
+name = "WoW"
+version = [3, 3, 5]
+build = 12340
+platform = "x86"
+os = "Win"
+locale = "ruRU"
+my_ip = "127.0.0.1"
+timezone = 0
+
+[common]
+create_character_if_empty = true
+
+[autoselect]
+realm_name = ".*"
+character_name = ".*"
+
+[reconnect]
+max_invalid_proof_retries = 3
+max_already_online_retries = 3
+db_busy_delay_secs = 60
+initialization_timeout_secs = 30
+
+[recording]
+# Include this first game packet on each connection. Authentication stays private.
+start_at = "SMSG_LOGIN_VERIFY_WORLD"
+# Skip named opcodes. Keep state updates and delta bases for offline replay.
+exclude = []

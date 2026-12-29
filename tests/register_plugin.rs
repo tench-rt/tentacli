@@ -90,10 +90,11 @@ impl Processor for NoopProcessor {
 
 #[test]
 fn register_plugin_macro_works_without_importing_arc_or_plugin_loader() {
-    let names: Vec<&'static str> = inventory::iter::<tentacli::client::PluginLoader<dyn CorePlugin>>
-        .into_iter()
-        .map(|loader| loader.name)
-        .collect();
+    let names: Vec<&'static str> =
+        inventory::iter::<tentacli::client::PluginLoader<dyn CorePlugin>>
+            .into_iter()
+            .map(|loader| loader.name)
+            .collect();
 
     assert!(names.contains(&"ExternalCorePlugin"));
 }
@@ -107,9 +108,14 @@ fn registered_network_plugin_is_constructed_and_has_bound_processor() {
 
     let plugin = (network_loader.load)();
     assert_eq!(plugin.label(), "macro-hygiene-external-network");
+    assert!(plugin.session_profile().is_none());
 
     let processors = plugin.get_processors();
-    assert_eq!(processors.len(), 1, "one processor should be bound by label");
+    assert_eq!(
+        processors.len(),
+        1,
+        "one processor should be bound by label"
+    );
 }
 
 #[tokio::test]
@@ -139,11 +145,10 @@ async fn registered_core_plugin_returns_runnable_tasks() {
 
 #[test]
 fn registered_processor_plugin_is_constructed_and_returns_processors() {
-    let processor_loader =
-        inventory::iter::<tentacli::client::PluginLoader<dyn ProcessorPlugin>>
-            .into_iter()
-            .find(|loader| loader.name == "ExternalProcessors")
-            .expect("ExternalProcessors should be registered");
+    let processor_loader = inventory::iter::<tentacli::client::PluginLoader<dyn ProcessorPlugin>>
+        .into_iter()
+        .find(|loader| loader.name == "ExternalProcessors")
+        .expect("ExternalProcessors should be registered");
 
     let plugin = (processor_loader.load)();
 

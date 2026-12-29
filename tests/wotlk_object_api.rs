@@ -3,14 +3,14 @@
 use std::collections::BTreeMap;
 
 use tentacli::client::prelude::CtxMap;
-use tentacli::plugins::wow::wotlk::realm::object::types::movement::{
+use tentacli::plugins::games::wow::wotlk::realm::object::types::movement::{
     Movement, ObjectUpdateFlags, OrientedPoint3D, Point3D, PositionInfo,
 };
-use tentacli::plugins::wow::wotlk::realm::object::types::update_data::ObjectTypeMask;
-use tentacli::plugins::wow::wotlk::realm::object::types::update_fields::{
+use tentacli::plugins::games::wow::wotlk::realm::object::types::update_data::ObjectTypeMask;
+use tentacli::plugins::games::wow::wotlk::realm::object::types::update_fields::{
     FieldValue, GameObjectField, ObjectField, PlayerField, UnitField,
 };
-use tentacli::plugins::wow::wotlk::realm::object::{
+use tentacli::plugins::games::wow::wotlk::realm::object::{
     Class, Gender, Object, ObjectLifecycleRegistry, ObjectMap, ObjectTypeId, PackedGuid, PowerType,
     Race, object_lifecycle, objects, objects_mut,
 };
@@ -56,8 +56,12 @@ fn typed_player_accessors_hide_raw_update_field_representation() {
         ObjectTypeMask::OBJECT | ObjectTypeMask::UNIT | ObjectTypeMask::PLAYER,
     );
 
-    object.object_fields.insert(ObjectField::Entry, FieldValue::Integer(123));
-    object.object_fields.insert(ObjectField::ScaleX, FieldValue::Float(1.25));
+    object
+        .object_fields
+        .insert(ObjectField::Entry, FieldValue::Integer(123));
+    object
+        .object_fields
+        .insert(ObjectField::ScaleX, FieldValue::Float(1.25));
 
     let bytes0 = u8::from(Race::Human) as u32
         | ((u8::from(Class::Mage) as u32) << 8)
@@ -360,14 +364,12 @@ fn typed_accessors_handle_missing_array_slots_without_panicking() {
     object
         .unit_fields
         .insert(UnitField::Bytes0, FieldValue::Bytes(bytes0));
-    object.unit_fields.insert(
-        UnitField::Powers,
-        FieldValue::IntegerArray(vec![None]),
-    );
-    object.unit_fields.insert(
-        UnitField::MaxPowers,
-        FieldValue::IntegerArray(Vec::new()),
-    );
+    object
+        .unit_fields
+        .insert(UnitField::Powers, FieldValue::IntegerArray(vec![None]));
+    object
+        .unit_fields
+        .insert(UnitField::MaxPowers, FieldValue::IntegerArray(Vec::new()));
     object.player_fields.insert(
         PlayerField::VisibleItems,
         FieldValue::CustomArray(vec![vec![Some(FieldValue::Integer(12345))]]),

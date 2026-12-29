@@ -12,11 +12,12 @@ use tokio::sync::RwLock;
 use tokio::sync::mpsc::{self, Sender};
 use tokio_util::sync::CancellationToken;
 
+pub mod objects;
 pub mod packet;
 pub mod plugin;
 pub mod prelude;
 pub mod reconnect;
-mod transport;
+pub(crate) mod transport;
 pub mod types;
 
 pub use prelude::*;
@@ -42,18 +43,14 @@ macro_rules! register_plugin {
 cfg_if! {
     if #[cfg(feature = "wow-wotlk")] {
         #[cfg(not(feature = "replay"))]
-        use crate::plugins::wow::wotlk::login;
+        use crate::plugins::games::wow::wotlk::login;
         #[cfg(not(feature = "replay"))]
-        use crate::plugins::wow::logger::Logger;
-        use crate::plugins::wow::wotlk::realm;
+        use crate::plugins::games::wow::logger::Logger;
+        use crate::plugins::games::wow::wotlk::realm;
 
         // network plugins
         #[cfg(not(feature = "replay"))]
         register_plugin!(login::LoginPlugin, dyn NetworkPlugin);
-        #[cfg(feature = "replay")]
-        register_plugin!(OutgoingPolicy<realm::RealmPlugin, false>, dyn NetworkPlugin);
-
-        #[cfg(not(feature = "replay"))]
         register_plugin!(realm::RealmPlugin, dyn NetworkPlugin);
 
         // processor plugins
@@ -66,8 +63,73 @@ cfg_if! {
 }
 
 cfg_if! {
+    if #[cfg(feature = "barony")] {
+        use crate::plugins::games::barony;
+
+        register_plugin!(barony::BaronyPlugin, dyn NetworkPlugin);
+        register_plugin!(barony::Processors, dyn ProcessorPlugin);
+    }
+}
+
+cfg_if! {
+    if #[cfg(feature = "cs16")] {
+        use crate::plugins::games::cs16;
+
+        register_plugin!(cs16::Cs16Plugin, dyn NetworkPlugin);
+        register_plugin!(cs16::Processors, dyn ProcessorPlugin);
+    }
+}
+
+cfg_if! {
+    if #[cfg(feature = "mindustry")] {
+        use crate::plugins::games::mindustry;
+
+        register_plugin!(mindustry::MindustryPlugin, dyn NetworkPlugin);
+        register_plugin!(mindustry::Processors, dyn ProcessorPlugin);
+    }
+}
+
+cfg_if! {
+    if #[cfg(feature = "oa")] {
+        use crate::plugins::games::openarena;
+
+        register_plugin!(openarena::OpenArenaPlugin, dyn NetworkPlugin);
+        register_plugin!(openarena::Processors, dyn ProcessorPlugin);
+    }
+}
+
+cfg_if! {
+    if #[cfg(feature = "terraria")] {
+        use crate::plugins::games::terraria;
+
+        register_plugin!(terraria::TerrariaPlugin, dyn NetworkPlugin);
+        register_plugin!(terraria::Processors, dyn ProcessorPlugin);
+    }
+}
+
+cfg_if! {
+    if #[cfg(feature = "uo")] {
+        use crate::plugins::games::uo;
+
+        register_plugin!(uo::login::LoginPlugin, dyn NetworkPlugin);
+        register_plugin!(uo::game::GamePlugin, dyn NetworkPlugin);
+        register_plugin!(uo::login::Processors, dyn ProcessorPlugin);
+        register_plugin!(uo::game::Processors, dyn ProcessorPlugin);
+    }
+}
+
+cfg_if! {
+    if #[cfg(feature = "windward")] {
+        use crate::plugins::games::windward;
+
+        register_plugin!(windward::WindwardPlugin, dyn NetworkPlugin);
+        register_plugin!(windward::Processors, dyn ProcessorPlugin);
+    }
+}
+
+cfg_if! {
     if #[cfg(feature = "replay")] {
-        use crate::plugins::replay::Replay;
+        use crate::plugins::utils::replay::Replay;
         register_plugin!(Replay, dyn CorePlugin);
     }
 }
@@ -75,11 +137,11 @@ cfg_if! {
 // core plugins
 cfg_if! {
     if #[cfg(feature = "tui")] {
-        use crate::plugins::tui::TUIPlugin;
+        use crate::plugins::ui::tui::TUIPlugin;
 
         register_plugin!(TUIPlugin, dyn CorePlugin);
     } else if #[cfg(feature = "dbg-ui")] {
-        use crate::plugins::dbg_ui::DbgUI;
+        use crate::plugins::ui::dbg_ui::DbgUI;
 
         register_plugin!(DbgUI, dyn CorePlugin);
     }
@@ -87,12 +149,12 @@ cfg_if! {
 
 cfg_if! {
     if #[cfg(feature = "websocket")] {
-        use crate::plugins::websocket::WebSocket;
+        use crate::plugins::utils::websocket::WebSocket;
         register_plugin!(WebSocket, dyn CorePlugin);
     }
 }
 
-register_plugin!(crate::plugins::core::Core, dyn CorePlugin);
+register_plugin!(crate::plugins::utils::core::Core, dyn CorePlugin);
 
 async fn labeled_task(label: ServerLabel, task: Task) -> (ServerLabel, anyhow::Result<()>) {
     (label, task.await.unwrap_or_else(|error| Err(error.into())))
@@ -141,12 +203,45 @@ impl Client {
     pub async fn run(context: Option<SharedContext>) -> anyhow::Result<()> {
         let context = context.unwrap_or_else(|| Arc::new(RwLock::new(CtxMap::default())));
 
+        cfg_if! {
+            if #[cfg(all(feature = "recording", not(feature = "replay")))] {
+                use crate::plugins::utils::recording::{RecordTo, Recorder, Settings};
+                let target = context.write().await.remove::<RecordTo>();
+                let (recorder, worker) = Recorder::start(Settings::load()?, target)?;
+                context.write().await.insert(recorder.clone());
+                let result = Self::run_plugins(context.clone()).await;
+                context.write().await.remove::<Arc<Recorder>>();
+                let finished = recorder.finish(worker).await;
+                result.and(finished)
+            } else {
+                Self::run_plugins(context).await
+            }
+        }
+    }
+
+    fn output_channel() -> (
+        async_broadcast::Sender<OrderedOutput>,
+        async_broadcast::Receiver<OrderedOutput>,
+    ) {
+        // A UO login burst can queue over 1,000 packet and context notifications
+        // while the terminal is busy. Keep the queue bounded for stalled viewers.
+        let capacity = if cfg!(all(feature = "tui", not(feature = "replay"))) {
+            2_048
+        } else {
+            100
+        };
+        let (tx, mut rx) = broadcast(capacity);
+        // Only offline playback can wait for every viewer to catch up.
+        rx.set_overflow(!cfg!(feature = "replay"));
+        (tx, rx)
+    }
+
+    async fn run_plugins(context: SharedContext) -> anyhow::Result<()> {
         // Root cancellation token for the whole system
         let shutdown = CancellationToken::new();
 
         let mut echo_senders: HashMap<ServerLabel, Sender<Echo>> = HashMap::new();
-        let (broadcast_tx, mut broadcast_rx) = broadcast::<OrderedOutput>(100);
-        broadcast_rx.set_overflow(true);
+        let (broadcast_tx, broadcast_rx) = Self::output_channel();
 
         let mut tasks: Vec<Task> = vec![];
 
@@ -164,11 +259,16 @@ impl Client {
 
         // Wire every label before starting any producer, including dynamic endpoints.
         let mut networks = Vec::new();
-        for loader in inventory::iter::<PluginLoader<dyn NetworkPlugin>> {
-            let plugin = (loader.load)();
-            let (echo_tx, echo_rx) = mpsc::channel(100);
-            echo_senders.insert(plugin.label(), echo_tx);
-            networks.push((plugin, echo_rx));
+        // Replay uses registered processors directly and never opens a game
+        // connection, including login plugins of other games in the build.
+        if !cfg!(feature = "replay") {
+            for loader in inventory::iter::<PluginLoader<dyn NetworkPlugin>> {
+                let plugin = (loader.load)();
+                plugin.prepare_runtime();
+                let (echo_tx, echo_rx) = mpsc::channel(100);
+                echo_senders.insert(plugin.label(), echo_tx);
+                networks.push((plugin, echo_rx));
+            }
         }
         context
             .write()
@@ -187,6 +287,7 @@ impl Client {
             )?);
         }
 
+        drop(broadcast_rx);
         let mut futures = FuturesUnordered::new();
         for task in tasks {
             futures.push(labeled_task("core", task));
@@ -208,6 +309,10 @@ impl Client {
 
         while let Some((label, result)) = futures.next().await {
             if let Err(error) = result {
+                if cfg!(feature = "replay") && !cfg!(feature = "tui") {
+                    shutdown.cancel();
+                    return Err(error);
+                }
                 let payload = Arc::new(vec![HandlerOutput::Messages(vec![Message {
                     msg_type: MsgType::Error,
                     text: error.to_string(),
@@ -256,7 +361,15 @@ impl Client {
         println!("[OK] Build features");
         println!("  - tui        : {}", cfg!(feature = "tui"));
         println!("  - dbg-ui     : {}", cfg!(feature = "dbg-ui"));
+        println!("  - barony     : {}", cfg!(feature = "barony"));
+        println!("  - cs16       : {}", cfg!(feature = "cs16"));
+        println!("  - mindustry  : {}", cfg!(feature = "mindustry"));
+        println!("  - oa         : {}", cfg!(feature = "oa"));
+        println!("  - terraria   : {}", cfg!(feature = "terraria"));
+        println!("  - uo         : {}", cfg!(feature = "uo"));
+        println!("  - windward   : {}", cfg!(feature = "windward"));
         println!("  - wow-wotlk  : {}", cfg!(feature = "wow-wotlk"));
+        println!("  - recording  : {}", cfg!(feature = "recording"));
         println!("  - replay     : {}", cfg!(feature = "replay"));
 
         let snapshot = Client::snapshot_plugins();
@@ -350,17 +463,38 @@ impl ConfigParser {
         Self::parse_from_string(text)
     }
 
+    #[cfg(feature = "recording")]
+    pub(crate) fn parse_optional<T: DeserializeOwned, P: AsRef<Path>>(
+        path: P,
+    ) -> anyhow::Result<Option<T>> {
+        let Ok(file) = Self::get_cfg_path(path.as_ref()) else {
+            return Ok(None);
+        };
+        let text = std::fs::read_to_string(&file)?;
+        Self::parse_from_string(text)
+            .with_context(|| format!("Invalid settings in {}", file.display()))
+            .map(Some)
+    }
+
     pub fn parse_from_string<T: DeserializeOwned>(cfg_string: String) -> anyhow::Result<T> {
         toml::from_str(&cfg_string).with_context(|| "Failed to parse TOML")
     }
 
+    // Keep flat profiles first, including when a group directory is selected
+    // directly. An explicit src/plugins root can also contain all three groups.
+    fn plugin_config(root: &Path, relative_path: &Path) -> Option<PathBuf> {
+        ["", "games", "utils", "ui"]
+            .into_iter()
+            .map(|group| root.join(group).join(relative_path))
+            .find(|candidate| candidate.is_file())
+    }
+
     fn get_cfg_path(relative_path: &Path) -> anyhow::Result<PathBuf> {
         // Looking for configs with TENTACLI_CONFIG_DIR as the config dir
-        if let Some(root_dir) = env::var_os("TENTACLI_CONFIG_DIR") {
-            let candidate = PathBuf::from(root_dir).join(relative_path);
-            if candidate.is_file() {
-                return Ok(candidate);
-            }
+        if let Some(root_dir) = env::var_os("TENTACLI_CONFIG_DIR")
+            && let Some(candidate) = Self::plugin_config(Path::new(&root_dir), relative_path)
+        {
+            return Ok(candidate);
         }
 
         // Check the default per-user configuration directory provided by the OS:
@@ -387,14 +521,9 @@ impl ConfigParser {
             }
         }
 
-        // Development fallback: <CARGO_MANIFEST_DIR>/plugins/<path>
-        // This covers `cargo run`, when configs are stored in the project root
-        // under "plugins/". It uses the compile-time env var injected by Cargo.
-        let candidate = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("src/plugins")
-            .join(relative_path);
-
-        if candidate.is_file() {
+        // Bundled defaults for development builds.
+        let plugins = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/plugins");
+        if let Some(candidate) = Self::plugin_config(&plugins, relative_path) {
             return Ok(candidate);
         }
 
@@ -416,31 +545,23 @@ mod tests {
     use std::fs;
     use tempfile::TempDir;
 
-    struct EnvGuard {
-        key: &'static str,
-        old: Option<std::ffi::OsString>,
-    }
-
-    impl EnvGuard {
-        fn set(key: &'static str, value: &Path) -> Self {
-            let old = env::var_os(key);
-            unsafe {
-                env::set_var(key, value);
-            }
-            Self { key, old }
+    #[cfg(all(feature = "tui", not(feature = "replay")))]
+    #[test]
+    fn live_output_absorbs_a_world_entry_burst_while_the_viewer_draws() {
+        // A captured UO session had 611 incoming, 8 outgoing and 588 context
+        // notifications. Hold the receiver until the entire burst has arrived.
+        let (tx, mut rx) = Client::output_channel();
+        let output = OrderedOutput::new("uo-game", Arc::new(Vec::new()));
+        let count = 611 + 8 + 588;
+        for i in 0..count {
+            let mut item = output.clone();
+            item.timestamp_ms = i;
+            assert!(matches!(tx.try_broadcast(item), Ok(None)));
         }
-    }
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            unsafe {
-                if let Some(ref v) = self.old {
-                    env::set_var(self.key, v);
-                } else {
-                    env::remove_var(self.key);
-                }
-            }
+        for i in 0..count {
+            assert_eq!(rx.try_recv().unwrap().timestamp_ms, i);
         }
+        assert!(rx.overflow());
     }
 
     #[derive(Debug, serde::Deserialize, PartialEq)]
@@ -455,32 +576,47 @@ mod tests {
     }
 
     #[test]
-    fn parses_from_env_config_dir_with_sectioned_toml() {
-        let temp_dir = TempDir::new().expect("failed to create temp dir");
+    fn config_lookup_prefers_explicit_plugin_root_and_flat_overrides() -> anyhow::Result<()> {
+        // A separate process keeps the environment and working directory local
+        // to the lookup. Other tests may read profiles at the same time.
+        const CHILD: &str = "TENTACLI_CONFIG_TEST_CHILD";
+        let file = Path::new("wow/wotlk/connection.toml");
+        if env::var_os(CHILD).is_some() {
+            let config = ConfigParser::parse_from_file::<TestConfig, _>(file)?;
+            println!("loaded {}:{}", config.server.host, config.server.port);
+            return Ok(());
+        }
 
-        let config_path = temp_dir.path().join("test.toml");
-
-        let toml = r#"
-[server]
-host = "localhost"
-port = 8080
-"#;
-
-        fs::write(&config_path, toml).expect("failed to write test config");
-
-        let _guard = EnvGuard::set("TENTACLI_CONFIG_DIR", temp_dir.path());
-
-        let result: TestConfig = ConfigParser::parse_from_file("test.toml").expect("parse failed");
-
-        assert_eq!(
-            result,
-            TestConfig {
-                server: ServerConfig {
-                    host: "localhost".into(),
-                    port: 8080
-                }
-            }
-        );
+        let root = TempDir::new()?;
+        let write_profile = |dir: &str, host: &str| -> std::io::Result<()> {
+            let path = root.path().join(dir).join(file);
+            fs::create_dir_all(path.parent().unwrap())?;
+            fs::write(path, format!("[server]\nhost = '{host}'\nport = 8080\n"))
+        };
+        write_profile("profiles/tentacli", "user")?;
+        write_profile(".", "cwd")?;
+        for (dir, host) in [("src/plugins/games", "grouped"), ("src/plugins", "flat")] {
+            write_profile(dir, host)?;
+            let output = std::process::Command::new(env::current_exe()?)
+                .args([
+                    "--exact",
+                    "client::tests::config_lookup_prefers_explicit_plugin_root_and_flat_overrides",
+                    "--nocapture",
+                ])
+                .current_dir(root.path())
+                .env(CHILD, "1")
+                .env("TENTACLI_CONFIG_DIR", root.path().join("src/plugins"))
+                .env("XDG_CONFIG_HOME", root.path().join("profiles"))
+                .env("HOME", root.path())
+                .output()?;
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains(&format!("loaded {host}:8080")),
+                "expected {host}, got {stdout}{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        Ok(())
     }
 
     #[test]

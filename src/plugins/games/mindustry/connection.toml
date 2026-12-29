@@ -1,0 +1,11 @@
+[connection]
+# Host a multiplayer game on this PC or point both TCP and UDP at a LAN server.
+host = "127.0.0.1:6567"
+name = "Tentacli"
+# Generated once, relative to the working directory. Keep this file private.
+identity_file = "files/mindustry.id"
+
+[recording]
+# Include the complete world transfer so replay can resolve content IDs.
+start_at = "STREAM_BEGIN"
+exclude = []

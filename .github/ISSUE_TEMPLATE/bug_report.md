@@ -1,44 +1,20 @@
 ---
 name: Bug report
-about: Create a report to help us improve
+about: Report a Tentacli bug
 title: "[BUG] <Short description>"
 labels: ''
 assignees: ''
 
 ---
 
-**Describe the bug**
-A clear and concise description of what the bug is.
+**Environment**
+- Tentacli version or commit, Cargo features and OS
+- Game, client build and server version, if relevant
 
-**To Reproduce**
-Steps to reproduce the behavior:
-1. Go to '...'
-2. Click on '....'
-3. Scroll down to '....'
-4. See error
+**Reproduction**
+What did you do, what did you expect and what happened instead? For replay issues, include the file format and packet timestamp.
 
-**Expected behavior**
-A clear and concise description of what you expected to happen.
+**Diagnostics**
+Include the opcode or field path if known. Paste the full error and stack trace as text in a fenced code block. Redact credentials and private data. Session files can contain names and chat.
 
-**Screenshots**
-If applicable, add screenshots to help explain your problem.
-
-**Desktop (please complete the following information):**
- - OS: [e.g. Linux Mint]
- - OS Version [e.g. 22]
-
-**Additional context**
-Add any other context about the problem here.
-
-**Code / Error formatting**
-If you include code, logs, or error messages, please format them properly:
-
-- Use Markdown code blocks with triple backticks:
-```rust
-your formatted code is here
-```
-- Do NOT paste screenshots of code or logs — use plain text instead.
-- Include the full error message and stack trace, not just a single line.
-- If relevant, specify which plugin/module/component the code belongs to.
-
-**Issues with unformatted code or missing technical details may be closed without review.**
+Issues with unformatted code or missing technical details may be closed without review.

@@ -1,28 +1,17 @@
 ---
 name: Feature request
-about: Suggest an idea for this project
+about: Suggest a Tentacli feature
 title: "[FEAT] <Short description>"
 labels: ''
 assignees: ''
 
 ---
 
-**Is your feature request related to a problem? Please describe.**
-A clear and concise description of what the problem is. Ex. I'm always frustrated when [...]
+**Use case**
+What are you trying to observe or decode? Include the game and protocol version if relevant.
 
-**Describe the solution you'd like**
-A clear and concise description of what you want to happen.
-
-**Describe alternatives you've considered**
-A clear and concise description of any alternative solutions or features you've considered.
-
-**Additional context**
-Add any other context or screenshots about the feature request here.
+**Expected behavior**
+What should Tentacli show or do? A sample packet, field or event can help.
 
 **Anti-cheat notice**
-This project does NOT provide tools, guidance, or support for bypassing, disabling, or interfering with anti-cheat systems.
-
-- Requests related to circumventing anti-cheat, Warden, or other protection mechanisms will be ignored or closed.
-- This framework is intended for protocol exploration, testing, and development in controlled environments where you have permission to operate.
-
-Please keep feature requests within these boundaries.
+Tentacli is for protocol research and testing in environments where you have permission to operate. Requests to bypass, disable or interfere with Warden or other protection systems will be closed.

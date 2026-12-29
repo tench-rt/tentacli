@@ -1,0 +1,28 @@
+name: Game plugins
+
+on:
+  pull_request:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        features:
+          - wow-wotlk,tui
+          - uo,tui
+          - oa,tui
+          - cs16,tui,replay
+          - mindustry,tui,replay
+          - terraria,tui,replay
+          - windward,tui,replay
+          - wow-wotlk,uo,oa,barony,cs16,mindustry,terraria,windward,tui
+
+    steps:
+      - uses: actions/checkout@v6
+      - run: cargo test --no-default-features --features "${{ matrix.features }}"

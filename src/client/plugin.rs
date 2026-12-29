@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 use std::any::Any;
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::future::{Future, pending};
 use std::sync::Arc;
@@ -21,11 +22,21 @@ use crate::client::types::{
     CtxMap, Echo, HandlerOutput, Message, MsgType, OrderedOutput, Request, ServerLabel, Task,
 };
 use crate::client::{
-    DisconnectReason, PluginLoader, ReconnectPolicy, RecoveryAction, SharedContext,
+    DisconnectReason, ObjectSource, PluginLoader, ReconnectPolicy, RecoveryAction, SharedContext,
 };
 
 #[derive(Default)]
 pub(crate) struct EchoRoutes(pub HashMap<ServerLabel, Sender<Echo>>);
+
+// Read the committed state before another packet can change it. The broadcast
+// may be consumed later, after an object has left and re-entered the world.
+pub(crate) type ContextObserver = Box<dyn Fn(ServerLabel, &CtxMap) + Send + Sync>;
+
+pub(crate) fn notify_observer(label: ServerLabel, ctx: &CtxMap) {
+    if let Some(observe) = ctx.get::<ContextObserver>() {
+        observe(label, ctx);
+    }
+}
 
 type Broadcast = async_broadcast::Sender<OrderedOutput>;
 type ReadTask = JoinHandle<(Receiver<Echo>, Option<Instant>, Result<(), AttemptError>)>;
@@ -131,6 +142,18 @@ async fn publish(output: &Broadcast, label: ServerLabel, outputs: Vec<HandlerOut
         .await;
 }
 
+async fn publish_packet_output(
+    output: &Broadcast,
+    label: ServerLabel,
+    payload: HandlerOutput,
+    _context: &SharedContext,
+) {
+    let event = OrderedOutput::new(label, Arc::new(vec![payload]));
+    #[cfg(feature = "tui")]
+    let event = event.capture_objects(_context).await;
+    let _ = output.broadcast(event).await;
+}
+
 async fn message(output: &Broadcast, label: ServerLabel, text: String) {
     publish(
         output,
@@ -199,11 +222,47 @@ async fn wait_for_start(
     }
 }
 
+type NormalizePacket = fn(&mut [u8], &CtxMap) -> anyhow::Result<()>;
+
+/// Recording and offline playback rules for one network connection.
+/// The plugin's label identifies the stream in both modes.
+pub struct SessionProfile {
+    pub config: &'static str,
+    pub start_at: &'static str,
+    /// Applied even when the user overrides the capture boundary.
+    pub allowed: fn(&Packet) -> bool,
+    pub starts: fn(&Packet, &str) -> bool,
+    /// Save only the protocol state needed to initialize offline processors.
+    pub describe: fn(&CtxMap) -> anyhow::Result<Vec<u8>>,
+    pub restore: fn(&[u8], &mut CtxMap) -> anyhow::Result<()>,
+    /// Remove dependencies on the live connection from a copy of the input.
+    pub normalize: Option<NormalizePacket>,
+}
+
+impl Default for SessionProfile {
+    fn default() -> Self {
+        Self {
+            config: "",
+            start_at: "",
+            allowed: |_| true,
+            starts: |packet, opcode| packet.metadata.packet_name == opcode,
+            describe: |_| Ok(Vec::new()),
+            restore: |_, _| Ok(()),
+            normalize: None,
+        }
+    }
+}
+
 #[async_trait]
 pub trait NetworkPlugin: Send + Sync + Any
 where
     Self: 'static,
 {
+    /// Initialize native libraries that print to the terminal before a
+    /// core plugin starts drawing. Surface any failure on the connection
+    /// that needs the library so other protocols can still run.
+    fn prepare_runtime(&self) {}
+
     /// Own the command receiver for this label until shutdown. The supplied
     /// packet channel belongs to the first attempt only. Subsequent attempts
     /// get fresh channels, which are exposed to the plugin via on_connect.
@@ -347,7 +406,14 @@ where
                 };
                 {
                     let mut context = context.write().await;
+                    #[cfg(feature = "recording")]
+                    if let Some(recorder) =
+                        context.get::<Arc<crate::plugins::utils::recording::Recorder>>()
+                    {
+                        recorder.disconnect(label);
+                    }
                     self.on_disconnect(&reason, &mut context);
+                    notify_observer(label, &context);
                 }
 
                 let mut outputs = Vec::new();
@@ -438,6 +504,11 @@ where
                         context.clone(),
                     ))
                     .await??;
+                #[cfg(feature = "recording")]
+                let mut capture = crate::plugins::utils::recording::Capture::new(
+                    &*context.read().await,
+                    self.label(),
+                );
                 for mut builder in self.get_builders() {
                     let outputs = control.wait(builder.build(context.clone())).await??;
                     self.handle_outputs(outputs, &packets, &output, &mut control, &context)
@@ -456,11 +527,22 @@ where
                         }
                     }).await??;
 
+                    #[cfg(feature = "recording")]
+                    if let Some(capture) = &mut capture {
+                        capture.prepare(&packet, &context).await;
+                        if processors.is_empty() {
+                            capture.commit(&packet);
+                        }
+                    }
                     let mut outcome = Ok(());
                     'processors: for processor in &mut processors {
                         let mut result = control
                             .wait(processor.process(&mut packet, context.clone()))
                             .await?;
+                        #[cfg(feature = "recording")]
+                        if let Some(capture) = &mut capture {
+                            capture.commit(&packet);
+                        }
                         loop {
                             let mut remaining = PENDING_HANDLERS.with(|slot| slot.take());
                             match result {
@@ -501,10 +583,11 @@ where
                                 .await?;
                         }
                     }
-                    publish(
+                    publish_packet_output(
                         &output,
                         self.label(),
-                        vec![HandlerOutput::Packets(vec![packet])],
+                        HandlerOutput::Packets(vec![packet]),
+                        &context,
                     )
                     .await;
                     outcome?;
@@ -529,8 +612,14 @@ where
         write_timeout: Option<Duration>,
     ) -> JoinHandle<Result<(), AttemptError>> {
         tokio::spawn(async move {
+            let mut serializer = self.get_serializer();
+            #[cfg(feature = "recording")]
+            let recorder = context
+                .read()
+                .await
+                .get::<Arc<crate::plugins::utils::recording::Recorder>>()
+                .cloned();
             let write = async {
-                let mut serializer = self.get_serializer();
                 while let Some(batch) = packets.recv().await {
                     for packet in batch {
                         let mut bytes = {
@@ -542,15 +631,32 @@ where
                             _ = deadline(until) => return Err(AttemptError::Disconnected(DisconnectReason::WriteTimeout)),
                             result = tx.write(&mut bytes) => { result.map_err(AttemptError::transport)?; }
                         }
+                        #[cfg(feature = "recording")]
+                        if let Some(recorder) = &recorder {
+                            recorder.outgoing(self.label(), &packet);
+                        }
                     }
                 }
                 Ok(())
             };
-            tokio::select! {
+            let result = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => Ok(()),
                 result = write => result,
+            };
+            if result.is_ok() && self.enabled_outgoing() && matches!(self.protocol(), Protocol::UDP)
+            {
+                // Closing a UDP socket is invisible to its peer. Bound the entire
+                // best-effort farewell, including waiting for the context lock.
+                let _ = timeout(Duration::from_millis(100), async {
+                    let datagram = serializer.disconnect_datagram(&*context.read().await);
+                    if let Some(mut bytes) = datagram {
+                        let _ = tx.write(&mut bytes).await;
+                    }
+                })
+                .await;
             }
+            result
         })
     }
     async fn read_next_packet(
@@ -561,9 +667,13 @@ where
         context: &SharedContext,
     ) -> Result<Packet, AttemptError> {
         let mut chunk = [0; 4096];
+        let mut count = 0;
         loop {
             let result = {
                 let ctx = context.read().await;
+                if count > 0 {
+                    reader.append(buffer, &chunk[..count], &ctx)?;
+                }
                 reader.read(buffer, &ctx)
             };
             match result {
@@ -580,11 +690,10 @@ where
                 Err(error) if reader.is_incomplete(&error) => {}
                 Err(error) => return Err(AttemptError::Local(error)),
             }
-            let count = rx.read(&mut chunk).await.map_err(AttemptError::transport)?;
+            count = rx.read(&mut chunk).await.map_err(AttemptError::transport)?;
             if count == 0 && matches!(self.protocol(), Protocol::TCP) {
                 return Err(AttemptError::Disconnected(DisconnectReason::PeerClosed));
             }
-            buffer.extend_from_slice(&chunk[..count]);
         }
     }
 
@@ -603,6 +712,7 @@ where
                     if let Some(update) = callback.take() {
                         let mut ctx = control.wait(context.write()).await?;
                         update(&mut ctx);
+                        notify_observer(self.label(), &ctx);
                     }
                 }
                 Request::PauseInitialization => {
@@ -676,13 +786,14 @@ where
             if !self.enabled_outgoing() {
                 continue;
             }
-            if let HandlerOutput::Packets(batch) = &output {
+            if let HandlerOutput::Packets(batch) = &mut output {
+                let outgoing = batch.iter_mut().map(Packet::take_for_send).collect();
                 control
-                    .wait(packets.send(batch.clone()))
+                    .wait(packets.send(outgoing))
                     .await?
                     .map_err(|_| AttemptError::Command(Echo::Drop))?;
             }
-            publish(broadcast_tx, self.label(), vec![output]).await;
+            publish_packet_output(broadcast_tx, self.label(), output, context).await;
             if let Some(callback) = choice {
                 for reply in callback(control.choice().await?)?.into_iter().rev() {
                     queue.push_front(reply);
@@ -690,6 +801,11 @@ where
             }
         }
         Ok(())
+    }
+
+    /// Opt in only on game connections. Login traffic stays out of session files.
+    fn session_profile(&self) -> Option<SessionProfile> {
+        None
     }
 
     fn reconnect_policy(&self) -> ReconnectPolicy {
@@ -761,6 +877,14 @@ impl<T, const ENABLED: bool> NetworkPlugin for OutgoingPolicy<T, ENABLED>
 where
     T: NetworkPlugin + Send + Sync + 'static,
 {
+    fn prepare_runtime(&self) {
+        self.0.prepare_runtime();
+    }
+
+    fn session_profile(&self) -> Option<SessionProfile> {
+        self.0.session_profile()
+    }
+
     fn reconnect_policy(&self) -> ReconnectPolicy {
         if ENABLED {
             self.0.reconnect_policy()
@@ -826,12 +950,115 @@ where
     }
 }
 
+/// An object leaving the observer's view may still exist in the world.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum ActivityTransition {
+    Appeared,
+    LeftView,
+    Destroyed,
+    #[default]
+    Other,
+}
+
+/// Consecutive observations with the same action can share a summary.
+/// The subject is the object being updated, independent of other participants.
+#[derive(Clone)]
+pub struct ActivityGroup {
+    pub action: &'static str,
+    pub subject: u64,
+    pub name: String,
+    pub position: Option<String>,
+}
+
+/// One observation in a decoded packet. The path uses the same keys as
+/// offsets_info. Object IDs are scoped to this event, even in a batch.
+#[derive(Clone, Default)]
+pub struct Activity {
+    pub kind: &'static str,
+    pub transition: ActivityTransition,
+    pub text: String,
+    pub path: String,
+    /// Priority labels in Activity. The viewer also lists the remaining fields.
+    /// Paths are relative to the record unless they start at the packet root (/).
+    pub details: &'static [(&'static str, &'static str)],
+    pub objects: Vec<u64>,
+    /// An appearance can precede its name query reply. The original text is
+    /// still usable until this connection identifies the object.
+    pub awaiting_name: Option<u64>,
+    /// Show frequent updates in Object Observer and when filtering by object.
+    pub object_only: bool,
+    pub group: Option<Box<ActivityGroup>>,
+    /// Participant types at the time of this event, including unnamed items.
+    pub object_types: Cow<'static, [&'static str]>,
+    /// A standalone observation that still applies when a participant is
+    /// excluded. It must pass the same visibility rules as the full event.
+    pub fallback: Option<Box<Activity>>,
+}
+
+impl Activity {
+    pub fn group_by(
+        &mut self,
+        action: &'static str,
+        subject: u64,
+        name: String,
+        position: Option<String>,
+    ) {
+        self.group = Some(Box::new(ActivityGroup {
+            action,
+            subject,
+            name,
+            position,
+        }));
+    }
+
+    /// Keep a single occurrence when the source, caster or target coincide.
+    pub fn participant(&mut self, id: u64, kind: Option<&'static str>) {
+        if !self.objects.contains(&id) {
+            self.objects.push(id);
+        }
+        if let Some(kind) = kind
+            && !self.object_types.contains(&kind)
+        {
+            self.object_types.to_mut().push(kind);
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct PacketActivity {
+    pub events: Vec<Activity>,
+    /// An object name learned from this packet, without an extra event row.
+    pub identified: Option<(u64, String)>,
+    /// Optional category for a running traffic counter, e.g. snapshots.
+    pub traffic: Option<&'static str>,
+}
+
+/// Project the packet as received. The live context may already be newer.
+pub type ActivitySource = fn(&Packet) -> PacketActivity;
+
+/// Read a single row and its fields without the side effects of interactive inspection.
+pub type ObjectLookup = fn(&CtxMap, u64) -> Option<(crate::client::ObjectRow, serde_json::Value)>;
+
 // this is the part of the NetworkPlugin
 // this plugin allows to add 3rd-party processors to the same label
 pub trait ProcessorPlugin: Sync {
     fn get_processors(&self) -> Vec<Box<dyn Processor>>;
 
     fn label(&self) -> ServerLabel;
+
+    fn object_source(&self) -> Option<ObjectSource> {
+        None
+    }
+
+    /// Optional fast path for packet history. Without it, the viewer filters
+    /// the regular list and inspects just the referenced IDs.
+    fn object_lookup(&self) -> Option<ObjectLookup> {
+        None
+    }
+
+    fn activity_source(&self) -> Option<ActivitySource> {
+        None
+    }
 }
 
 #[async_trait]

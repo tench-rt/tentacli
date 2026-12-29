@@ -1,0 +1,44 @@
+# NOTE:
+# Avoid modifying this config directly if it is tracked in a public repository.
+# Use ConfigParser mechanisms to define a private/local override instead.
+#
+# Classic UO sends the account and password in clear text on both connections.
+[connection]
+# host must be in host:port format; domains are supported, e.g. "login.my-shard.com:2593"
+host = "127.0.0.1:2593"
+account_name = "test"
+password = "test"
+# Override the address advertised by the shard, for example behind NAT.
+# game_host = "127.0.0.1:2593"
+
+[game]
+name = "UO"
+version = [7, 0, 115, 0]
+my_ip = "127.0.0.1"
+
+[common]
+create_character_if_empty = false
+# Required only for creation. The client uses a human warrior in the first city.
+# new_character_name = "Ashguard"
+# Standard game servers compress their replies with UO Huffman coding.
+compression = true
+ping_interval_secs = 30
+
+[autoselect]
+# Set a pattern to "" to choose interactively.
+shard_name = ".*"
+character_name = ".*"
+
+[reconnect]
+initialization_timeout_secs = 30
+
+# Optional incoming packet sizes for custom shards, including the header.
+# A value of 0 means the packet has a two-byte length after the opcode.
+# [packet_lengths]
+# "0xFA" = 4
+
+[recording]
+# Include this first game packet on each connection. Authentication stays private.
+start_at = "LOGIN_CONFIRM"
+# Skip named opcodes. Keep state updates and delta bases for offline replay.
+exclude = []

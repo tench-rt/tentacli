@@ -1,0 +1,13 @@
+[replay]
+# A .ten session or a WoW World.log. --replay <path> overrides this file.
+# The alternative key session_path accepts the same values.
+world_log_path = "World.log"
+
+# Preserve packet timing. --fast and --realtime override this setting.
+realtime = false
+
+# World.log only. An empty list includes every permitted opcode.
+# opcodes = ["SMSG_MESSAGECHAT", "SMSG_UPDATE_OBJECT"]
+opcodes = []
+# Collapse identical broadcasts within a log second.
+dedup = true
