@@ -151,8 +151,11 @@ impl NetworkPlugin for WindwardPlugin {
         cancel: &CancellationToken,
         context: SharedContext,
     ) -> anyhow::Result<()> {
-        let connection = self.config()?.connection.clone();
+        let mut connection = self.config()?.connection.clone();
         let mut ctx = context.write().await;
+        if let Some(options) = ctx.get::<config::LaunchOptions>() {
+            options.apply(&mut connection);
+        }
         ctx.entry::<objects::World>().or_default().captain =
             (connection.mode == config::Mode::Player).then(|| connection.name.clone());
         ctx.insert(Live::new(connection, packets, cancel.clone()));

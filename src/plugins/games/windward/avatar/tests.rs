@@ -19,17 +19,42 @@ fn windward_player_is_explicit_and_requires_a_playable_faction() -> Result<()> {
     let parse = |extra: &str| ConfigParser::parse_from_string::<Config>(format!("{CONFIG}{extra}"));
     let old = parse("")?;
     assert_eq!(old.connection.mode, Mode::Spectator);
+    assert_eq!(parse("mode='player'")?.connection.faction, 1);
     let player = parse("mode='player'\nfaction=4")?;
     assert_eq!(player.connection.mode, Mode::Player);
+    assert_eq!(player.connection.faction, 4);
     player.validate()?;
     assert!(parse("mode='ship'").is_err());
-    for id in [-1, 0, 8] {
+    for id in [-1, 0, 7, 8] {
         assert!(
             parse(&format!("mode='player'\nfaction={id}"))?
                 .validate()
                 .is_err()
         );
     }
+    Ok(())
+}
+
+#[test]
+fn windward_launch_options_override_only_the_selected_settings() -> Result<()> {
+    let profile: Config =
+        ConfigParser::parse_from_string(format!("{CONFIG}mode='spectator'\nfaction=4"))?;
+    let mut options = config::LaunchOptions::default();
+    assert!(options.set_mode("crew").is_err());
+    assert!(options.set_faction("7").is_err());
+    options.set_mode("player")?;
+    let mut first = profile.connection.clone();
+    options.apply(&mut first);
+    assert_eq!(first.mode, Mode::Player);
+    assert_eq!(first.faction, 4);
+    options.set_faction("1")?;
+    assert!(options.set_mode("spectator").is_err());
+    assert!(options.set_faction("2").is_err());
+    let mut next = profile.connection.clone();
+    options.apply(&mut next);
+    assert_eq!(next.faction, 1);
+    assert_eq!(profile.connection.mode, Mode::Spectator);
+    assert_eq!(profile.connection.faction, 4);
     Ok(())
 }
 
@@ -41,20 +66,19 @@ fn windward_large_docks_use_the_rotated_spawn_child_and_skip_occupied_water() {
         "x":10, "z":30, "dock_yaw":90
     });
     world.update(Key::Entity(1), "Town", "Bay".into(), &mut town);
-    let (team, point) = find_dock(&world, None).unwrap();
-    assert_eq!(team, 3);
+    let point = find_dock(&world, 3).unwrap();
     assert_eq!(point.yaw, 90.);
     assert!((point.position[0] - 16.45).abs() < 0.001);
     assert!((point.position[2] - 28.55).abs() < 0.001);
-    assert!(find_dock(&world, Some(1)).is_none());
+    assert!(find_dock(&world, 1).is_none());
     let mut ship = json!({"x":15, "z":30});
     world.update(Key::Entity(2), "Ship", "Harbor".into(), &mut ship);
-    assert!(find_dock(&world, None).is_none());
+    assert!(find_dock(&world, 3).is_none());
     world.remove(Key::Entity(2), &mut json!({}), true);
-    assert!(find_dock(&world, Some(3)).is_some());
+    assert!(find_dock(&world, 3).is_some());
     town["prefab"] = "Towns/Modded".into();
     world.update(Key::Entity(1), "Town", "Bay".into(), &mut town);
-    assert!(find_dock(&world, None).is_none());
+    assert!(find_dock(&world, 3).is_none());
 }
 
 async fn session(mode: Mode) -> Result<SharedContext> {
@@ -171,6 +195,24 @@ async fn windward_protected_zones_switch_to_spectator_before_any_creation() -> R
 }
 
 #[tokio::test]
+async fn windward_missing_faction_uses_red_even_when_the_zone_has_only_blue_towns() -> Result<()> {
+    let ctx = session(Mode::Player).await?;
+    terrain(&ctx, 1075, 1).await?;
+    receive(&ctx, ownership(81, 3)).await?;
+    let initial = receive(&ctx, joined()).await?;
+    let profile: Value = serde_json::from_str(&initial[0].content.json)?;
+    assert_eq!(profile["data"]["character"]["faction"], 1);
+    receive(&ctx, avatar(901, 2)).await?;
+    let launch = receive(&ctx, respawn(1, 901, 12.5)).await?;
+    let ship: Value = serde_json::from_str(&launch[1].content.json)?;
+    assert_eq!(ship["arguments"]["faction_id"], 1);
+    terrain(&ctx, 1076, 2).await?;
+    receive(&ctx, ownership(81, 3)).await?;
+    spectator_sync(&receive(&ctx, joined()).await?);
+    Ok(())
+}
+
+#[tokio::test]
 async fn windward_explicit_faction_and_server_ship_options_take_precedence() -> Result<()> {
     let ctx = session(Mode::Player).await?;
     // OnOptions carries the map's default. The WWServer option can override
@@ -191,7 +233,7 @@ async fn windward_explicit_faction_and_server_ship_options_take_precedence() -> 
     text(&mut server, "playerShips");
     server.extend([1, 1, 0]);
     receive(&ctx, frame(Opcode::RESPONSE_SET_SERVER_OPTION, &server)).await?;
-    ctx.write().await.get_mut::<Live>().unwrap().config.faction = Some(3);
+    ctx.write().await.get_mut::<Live>().unwrap().config.faction = 3;
     terrain(&ctx, 1075, 1).await?;
     let requests = receive(&ctx, joined()).await?;
     let profile: Value = serde_json::from_str(&requests[0].content.json)?;

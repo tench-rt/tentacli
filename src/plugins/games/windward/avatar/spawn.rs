@@ -3,7 +3,7 @@ use serde_json::Value;
 
 use super::{
     ready,
-    types::{Point, find_dock, local_team},
+    types::{Point, find_dock},
 };
 use crate::client::prelude::*;
 use crate::plugins::games::windward::{
@@ -109,12 +109,12 @@ fn restriction(world: &World, zone: &Value) -> Option<&'static str> {
 }
 
 pub(crate) fn advance(ctx: &mut CtxMap) -> Result<Vec<HandlerOutput>> {
-    let (connected, requested) = match ctx.get::<Live>() {
+    let requested = match ctx.get::<Live>() {
         Some(live) if live.config.mode == Mode::Player && live.phase == Phase::Ready => {
-            (true, live.config.faction)
+            Some(live.config.faction)
         }
         Some(_) => return Ok(vec![]),
-        None => (false, None),
+        None => None,
     };
     let Some(world) = ctx.get_mut::<World>() else {
         return Ok(vec![]);
@@ -122,7 +122,8 @@ pub(crate) fn advance(ctx: &mut CtxMap) -> Result<Vec<HandlerOutput>> {
     let (Some(local), Some(channel)) = (world.local, world.channel) else {
         return Ok(vec![]);
     };
-    if !connected && (world.captain.is_none() || world.card(Key::Player(local)).is_none()) {
+    if requested.is_none() && (world.captain.is_none() || world.card(Key::Player(local)).is_none())
+    {
         return Ok(vec![]);
     }
     if matches!(
@@ -135,7 +136,7 @@ pub(crate) fn advance(ctx: &mut CtxMap) -> Result<Vec<HandlerOutput>> {
         return Ok(vec![]);
     };
     if let Some(reason) = restriction(world, zone) {
-        let out = if connected {
+        let out = if requested.is_some() {
             spectate(world, local, reason)?
         } else {
             // Replay dispatches incoming packets only. A late restriction
@@ -147,7 +148,10 @@ pub(crate) fn advance(ctx: &mut CtxMap) -> Result<Vec<HandlerOutput>> {
         crate::client::plugin::notify_observer(super::super::PLUGIN_LABEL, ctx);
         return Ok(out);
     }
-    if !connected || zone["level"].is_null() {
+    let Some(faction) = requested else {
+        return Ok(vec![]);
+    };
+    if zone["level"].is_null() {
         return Ok(vec![]);
     }
     let Some(host) = world.host else {
@@ -172,19 +176,11 @@ pub(crate) fn advance(ctx: &mut CtxMap) -> Result<Vec<HandlerOutput>> {
 
     match world.spawn {
         Spawn::Idle | Spawn::WaitingForZone => {
-            let faction = if host == local {
-                // In an empty saved region the first connection is the host.
-                // Avoid creating a player if there is no verified spawn point.
-                let Some((id, _)) = find_dock(world, requested) else {
-                    return spectate(world, local, "no free friendly dock in the saved zone");
-                };
-                id
-            } else {
-                let Some(id) = requested.or_else(|| local_team(world)) else {
-                    return spectate(world, local, "no local team found, set connection.faction");
-                };
-                id
-            };
+            // A remote game host can assign open water. As the local host
+            // we only know friendly docks, and must never switch teams.
+            if host == local && find_dock(world, faction).is_none() {
+                return spectate(world, local, "no free friendly dock in the saved zone");
+            }
             // GameWorld.seed returns this default before the first OnSync.
             let seed = world.seed.unwrap_or(123456789);
             let packets = vec![
@@ -237,8 +233,8 @@ fn local_spawn(
     avatar: u32,
     faction: i32,
 ) -> Result<Vec<HandlerOutput>> {
-    match find_dock(world, Some(faction)) {
-        Some((_, point)) => launch(world, avatar, faction, point),
+    match find_dock(world, faction) {
+        Some(point) => launch(world, avatar, faction, point),
         None => spectate(world, local, "no free friendly dock in the saved zone"),
     }
 }

@@ -81,7 +81,7 @@ impl Observer {
                 name: "Tentacli".into(),
                 zone,
                 mode,
-                faction: None,
+                faction: 1,
             },
         };
         let plugin = Arc::new(WindwardPlugin::new(config)?);

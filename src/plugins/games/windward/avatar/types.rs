@@ -63,12 +63,11 @@ fn dock(town: &Value) -> Option<Point> {
 // A remote host runs ChooseRespawn itself. For an empty saved world we
 // can verify same-faction docks and GameDock.isBlocked's five-unit range.
 // Terrain pathfinding, alliances and combat cooldowns need a running game.
-pub(super) fn find_dock(world: &World, team: Option<i32>) -> Option<(i32, Point)> {
+pub(super) fn find_dock(world: &World, team: i32) -> Option<Point> {
     world
         .entities("Town")
         .filter_map(|town| {
-            let faction = i32::try_from(town["faction_id"].as_i64()?).ok()?;
-            if !(1..=7).contains(&faction) || team.is_some_and(|id| id != faction) {
+            if town["faction_id"] != team {
                 return None;
             }
             let point = dock(town)?;
@@ -76,18 +75,10 @@ pub(super) fn find_dock(world: &World, team: Option<i32>) -> Option<(i32, Point)
                 .entities("Ship")
                 .filter_map(coordinates)
                 .any(|position| point.distance_squared(position) < 25.);
-            (!blocked).then_some((faction, point))
+            (!blocked).then_some(point)
         })
-        .min_by(|(_, a), (_, b)| {
+        .min_by(|a, b| {
             a.distance_squared([0.; 3])
                 .total_cmp(&b.distance_squared([0.; 3]))
         })
-}
-
-pub(super) fn local_team(world: &World) -> Option<i32> {
-    world
-        .entities("Town")
-        .filter_map(|town| i32::try_from(town["faction_id"].as_i64()?).ok())
-        .filter(|id| (1..=7).contains(id))
-        .min()
 }

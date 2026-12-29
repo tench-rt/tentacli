@@ -293,7 +293,7 @@ async fn wwserver_tui(mode: Mode) -> anyhow::Result<()> {
             name: "Tentacli".into(),
             zone: Some(zone),
             mode,
-            faction: None,
+            faction: 1,
         },
     })?);
     let cancel = CancellationToken::new();
