@@ -36,7 +36,7 @@ Tentacli is a Rust framework for exploring game network protocols. It connects d
       <td><a href="src/plugins/games/cs16/"><strong>CS&nbsp;1.6</strong></a></td>
       <td>GoldSrc&nbsp;48</td>
       <td>UDP</td>
-      <td><a href="src/plugins/games/cs16/connection.toml">HLTV observer or stationary player</a></td>
+      <td><a href="src/plugins/games/cs16/connection.toml">HLTV&nbsp;or&nbsp;idle&nbsp;player</a></td>
     </tr>
     <tr>
       <td><a href="src/plugins/games/barony/README.md"><strong>Barony</strong></a></td>
