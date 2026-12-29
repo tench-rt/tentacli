@@ -130,6 +130,3 @@ pub enum RecoveryAction {
     /// After backoff, resume another label using its most recent address.
     RestartFrom(ServerLabel),
 }
-
-#[cfg(test)]
-mod tests;

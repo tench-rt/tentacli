@@ -447,6 +447,7 @@ impl History {
         test,
         any(
             feature = "barony",
+            feature = "mindustry",
             feature = "wow-wotlk",
             feature = "uo",
             feature = "oa"

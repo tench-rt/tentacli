@@ -72,6 +72,15 @@ cfg_if! {
 }
 
 cfg_if! {
+    if #[cfg(feature = "mindustry")] {
+        use crate::plugins::games::mindustry;
+
+        register_plugin!(mindustry::MindustryPlugin, dyn NetworkPlugin);
+        register_plugin!(mindustry::Processors, dyn ProcessorPlugin);
+    }
+}
+
+cfg_if! {
     if #[cfg(feature = "oa")] {
         use crate::plugins::games::openarena;
 
@@ -325,6 +334,7 @@ impl Client {
         println!("  - tui        : {}", cfg!(feature = "tui"));
         println!("  - dbg-ui     : {}", cfg!(feature = "dbg-ui"));
         println!("  - barony     : {}", cfg!(feature = "barony"));
+        println!("  - mindustry  : {}", cfg!(feature = "mindustry"));
         println!("  - oa         : {}", cfg!(feature = "oa"));
         println!("  - uo         : {}", cfg!(feature = "uo"));
         println!("  - wow-wotlk  : {}", cfg!(feature = "wow-wotlk"));

@@ -2,7 +2,9 @@
 
 Tentacli is a plugin-based framework for exploring network protocols. It connects directly to one or more servers as a client and shows only its own traffic.
 
-Inspect decoded fields alongside packet bytes in [**WoW WotLK**](src/plugins/games/wow/wotlk/PROTOCOL.md), [**Ultima Online Classic**](src/plugins/games/uo/PROTOCOL.md#connecting-to-a-shard), [**OpenArena**](src/plugins/games/openarena/PROTOCOL.md) or [**Barony**](src/plugins/games/barony/README.md). UO requires an unencrypted connection. OpenArena joins as a spectator. Barony uses one Direct-IP lobby slot.
+Inspect decoded fields alongside packet bytes in [**WoW WotLK**](src/plugins/games/wow/wotlk/PROTOCOL.md), [**Ultima Online Classic**](src/plugins/games/uo/PROTOCOL.md#connecting-to-a-shard), [**OpenArena**](src/plugins/games/openarena/PROTOCOL.md), [**Barony**](src/plugins/games/barony/README.md) or [**Mindustry**](src/plugins/games/mindustry/connection.toml). UO requires an unencrypted connection. OpenArena joins as a spectator. Barony uses one Direct-IP lobby slot.
+
+For **Mindustry v8 build 160.9**, host a multiplayer map and run `cargo run --no-default-features --features mindustry,tui`. Tentacli connects to `127.0.0.1:6567` over TCP and UDP and occupies one player slot. It sends no player controls. Keep the generated `files/mindustry.id` private. Use `mindustry,tui,replay` to watch a saved session offline.
 
 ![Filtering packets by GUID and tracking an NPC in Tentacli's Object Viewer and Object Observer](https://github.com/user-attachments/assets/75445232-e7ce-4ebf-b109-a9a29fc2fffe)
 
@@ -55,7 +57,7 @@ The result is a framework capable of hosting multiple independent TCP/UDP connec
 
 ## How Tentacli Is Structured
 
-The core coordinates three types of plugins and [automatically reconnects](src/client/RECONNECTING.md) after temporary network failures. Each network plugin can customize its retry policy.
+The core coordinates three types of plugins and automatically reconnects after temporary network failures. Each network plugin can customize its [retry policy](src/client/reconnect.rs).
 
 Built-in plugins live in [games](src/plugins/games), [ui](src/plugins/ui) and [utils](src/plugins/utils). Existing Rust imports still work. You can point `TENTACLI_CONFIG_DIR` at `src/plugins` or keep using a profile with paths such as `wow/wotlk/connection.toml`. A file directly under the selected profile takes precedence over a grouped copy.
 

@@ -4,6 +4,16 @@ use super::*;
     not(any(feature = "uo", feature = "wow-wotlk", feature = "oa"))
 ))]
 use crate::plugins::games::barony as game;
+#[cfg(all(
+    feature = "mindustry",
+    not(any(
+        feature = "uo",
+        feature = "wow-wotlk",
+        feature = "oa",
+        feature = "barony"
+    ))
+))]
+use crate::plugins::games::mindustry as game;
 #[cfg(all(feature = "oa", not(any(feature = "uo", feature = "wow-wotlk"))))]
 use crate::plugins::games::openarena as game;
 #[cfg(feature = "uo")]
@@ -24,6 +34,8 @@ mod barony;
 #[cfg(any(feature = "wow-wotlk", feature = "uo"))]
 mod game_activity;
 mod help;
+#[cfg(feature = "mindustry")]
+mod mindustry;
 mod time;
 
 fn id_field() -> &'static str {
@@ -33,6 +45,8 @@ fn id_field() -> &'static str {
         "guid"
     } else if cfg!(feature = "oa") {
         "entity_id"
+    } else if cfg!(feature = "mindustry") && !cfg!(feature = "barony") {
+        "object_id"
     } else {
         "uid"
     }
