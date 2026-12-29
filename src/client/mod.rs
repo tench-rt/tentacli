@@ -90,6 +90,15 @@ cfg_if! {
 }
 
 cfg_if! {
+    if #[cfg(feature = "terraria")] {
+        use crate::plugins::games::terraria;
+
+        register_plugin!(terraria::TerrariaPlugin, dyn NetworkPlugin);
+        register_plugin!(terraria::Processors, dyn ProcessorPlugin);
+    }
+}
+
+cfg_if! {
     if #[cfg(feature = "uo")] {
         use crate::plugins::games::uo;
 
@@ -336,6 +345,7 @@ impl Client {
         println!("  - barony     : {}", cfg!(feature = "barony"));
         println!("  - mindustry  : {}", cfg!(feature = "mindustry"));
         println!("  - oa         : {}", cfg!(feature = "oa"));
+        println!("  - terraria   : {}", cfg!(feature = "terraria"));
         println!("  - uo         : {}", cfg!(feature = "uo"));
         println!("  - wow-wotlk  : {}", cfg!(feature = "wow-wotlk"));
         println!("  - recording  : {}", cfg!(feature = "recording"));

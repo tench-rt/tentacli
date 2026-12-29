@@ -448,6 +448,7 @@ impl History {
         any(
             feature = "barony",
             feature = "mindustry",
+            feature = "terraria",
             feature = "wow-wotlk",
             feature = "uo",
             feature = "oa"

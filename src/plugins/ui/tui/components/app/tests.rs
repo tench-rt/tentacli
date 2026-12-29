@@ -16,6 +16,17 @@ use crate::plugins::games::barony as game;
 use crate::plugins::games::mindustry as game;
 #[cfg(all(feature = "oa", not(any(feature = "uo", feature = "wow-wotlk"))))]
 use crate::plugins::games::openarena as game;
+#[cfg(all(
+    feature = "terraria",
+    not(any(
+        feature = "uo",
+        feature = "wow-wotlk",
+        feature = "oa",
+        feature = "barony",
+        feature = "mindustry"
+    ))
+))]
+use crate::plugins::games::terraria as game;
 #[cfg(feature = "uo")]
 use crate::plugins::games::uo::game;
 #[cfg(all(not(feature = "uo"), feature = "wow-wotlk"))]
@@ -36,6 +47,8 @@ mod game_activity;
 mod help;
 #[cfg(feature = "mindustry")]
 mod mindustry;
+#[cfg(feature = "terraria")]
+mod terraria;
 mod time;
 
 fn id_field() -> &'static str {
@@ -45,7 +58,7 @@ fn id_field() -> &'static str {
         "guid"
     } else if cfg!(feature = "oa") {
         "entity_id"
-    } else if cfg!(feature = "mindustry") && !cfg!(feature = "barony") {
+    } else if cfg!(any(feature = "mindustry", feature = "terraria")) && !cfg!(feature = "barony") {
         "object_id"
     } else {
         "uid"

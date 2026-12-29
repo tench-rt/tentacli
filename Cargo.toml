@@ -45,6 +45,7 @@ dirs-next = "2.0.0"
 fields-metadata = "0.1.0"
 flate2 = { version = "1.0.24", optional = true }
 futures = "0.3.31"
+half = { version = "2", optional = true }
 hmac-sha = { version = "0.6.1", optional = true }
 inventory = "0.3"
 lz4_flex = { version = "0.12", default-features = false, features = ["std", "safe-decode", "checked-decode"], optional = true }
@@ -80,6 +81,7 @@ default-dbg = ["wow-wotlk", "dbg-ui"]
 barony = []
 mindustry = ["flate2", "dep:crc32fast", "dep:lz4_flex", "dep:cesu8", "rand"] # Mindustry
 oa = ["rand", "dep:md4", "dep:zip", "flate2"] # OpenArena
+terraria = ["flate2", "dep:half"] # Terraria PC
 uo = ["flate2", "dep:crc32fast", "dep:tempfile"] # Ultima Online
 wow-wotlk = ["bitflags", "flate2", "sha-1", "hmac-sha", "rand", "num-bigint"] # World of Warcraft: Wrath of the Lich King
 

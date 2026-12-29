@@ -23,6 +23,7 @@ mod save;
     any(
         feature = "barony",
         feature = "mindustry",
+        feature = "terraria",
         feature = "uo",
         feature = "wow-wotlk",
         feature = "oa"
@@ -319,6 +320,7 @@ impl App {
         any(
             feature = "barony",
             feature = "mindustry",
+            feature = "terraria",
             feature = "uo",
             feature = "oa",
             feature = "wow-wotlk"
