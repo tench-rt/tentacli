@@ -493,3 +493,70 @@ fn terraria_config_uses_utf16_name_limit_and_excludes_private_packets() -> anyho
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn terraria_tile_removal_preserves_the_other_layer_and_pin() -> anyhow::Result<()> {
+    let source = Processors.object_source().unwrap();
+    let change = |action| frame(Opcode::TILE_MANIPULATION, &[action, 10, 0, 20, 0, 0, 0, 0]);
+    // A painted torch in front of a painted stone wall. Keep the red wire
+    // and only the remaining layer's paint, visibility and lighting bits.
+    let mut area = vec![10, 0, 20, 0, 1, 1, 0];
+    area.extend([0x15, 0x0c, 0x0f, 1, 2]);
+    area.extend(4u16.to_le_bytes()); // Torch
+    area.extend([18, 0, 0, 0]); // Frame
+    area.extend(1u16.to_le_bytes()); // Stone wall
+    for action in [0, 4, 20, 2] {
+        let ctx = SharedContext::default();
+        let initial = process(&ctx, frame(Opcode::AREA_TILE_CHANGE, &area)).await?;
+        let id = row(&initial)["tiles"][0]["object_id"].as_u64().unwrap();
+        let update = process(&ctx, change(action)).await?;
+        assert_eq!(row(&update)["object_id"], id);
+        let event = &activity::collect(&update).events[0];
+        assert!(matches!(event.transition, ActivityTransition::Other));
+        assert_eq!(event.objects, [id]);
+        let card = (source.inspect)(&*ctx.read().await, id).unwrap();
+        if action == 2 {
+            assert_eq!(card["tile_type"], 4);
+            assert_eq!(card["paint"], 1);
+            assert!(card["wall_type"].is_null() && card["wall_paint"].is_null());
+            assert_eq!(
+                (
+                    card["flags"].as_u64(),
+                    card["extra"].as_u64(),
+                    card["coatings"].as_u64()
+                ),
+                (Some(0x11), Some(4), Some(5))
+            );
+        } else {
+            assert_eq!(card["name"], "Stone wall at (10, 20)");
+            assert_eq!(card["wall_type"], 1);
+            assert_eq!(card["wall_paint"], 2);
+            assert!(
+                card["tile_type"].is_null() && card["frame"].is_null() && card["paint"].is_null()
+            );
+            assert_eq!(
+                (
+                    card["flags"].as_u64(),
+                    card["extra"].as_u64(),
+                    card["coatings"].as_u64()
+                ),
+                (Some(0x14), Some(8), Some(10))
+            );
+        }
+        let last = process(&ctx, change(if action == 2 { 0 } else { 2 })).await?;
+        assert_eq!(row(&last)["change"], "destroyed");
+        assert!((source.inspect)(&*ctx.read().await, id).is_none());
+    }
+    // A replacement snapshot can also drop the wall without an explicit
+    // break-wall action. The prior stone wall must not survive as a label.
+    let ctx = SharedContext::default();
+    process(&ctx, frame(Opcode::AREA_TILE_CHANGE, &area)).await?;
+    let dirt = [10, 0, 20, 0, 1, 1, 0, 1, 0, 0, 0, 0];
+    process(&ctx, frame(Opcode::AREA_TILE_CHANGE, &dirt)).await?;
+    let only = (source.list)(&*ctx.read().await)[0].id;
+    let card = (source.inspect)(&*ctx.read().await, only).unwrap();
+    assert!(card["wall_name"].is_null());
+    process(&ctx, change(0)).await?;
+    assert!((source.list)(&*ctx.read().await).is_empty());
+    Ok(())
+}

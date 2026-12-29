@@ -1,11 +1,12 @@
 use async_trait::async_trait;
 use binrw::BinRead;
 use serde::Serialize;
+use serde_json::Value;
 
 use crate::client::SharedContext;
 use crate::client::prelude::*;
 use crate::plugins::games::terraria::catalog;
-use crate::plugins::games::terraria::objects::{self, Key};
+use crate::plugins::games::terraria::objects::{self, Key, World};
 
 #[derive(Packet, BinRead, Serialize, FieldsMetadata)]
 #[br(little)]
@@ -18,6 +19,47 @@ struct Incoming {
     tile_y: i16,
     value: i16,
     style: u8,
+}
+
+impl Incoming {
+    fn break_layer(&self, world: &mut World, key: Key, row: &mut Value) {
+        // MessageBuffer case 17 changes one layer. AreaTileChange describes
+        // both layers in a single cell, so an intact layer keeps the same pin.
+        let id = world.id(key);
+        let Some(cell) = world.objects.get_mut(&id) else {
+            return world.remove(key, row, true);
+        };
+        let masks = if self.action == 2 && cell["tile_type"].is_number() {
+            cell["wall_type"] = Value::Null;
+            cell["wall_name"] = Value::Null;
+            cell["wall_paint"] = Value::Null;
+            // Wall present, wall paint, fullbright and invisible wall.
+            [0x04, 0x08, 0x0a]
+        } else if self.action != 2
+            && cell["wall_type"].is_number()
+            && let Some(wall) = cell["wall_name"].as_str()
+        {
+            row["name"] = format!("{wall} wall at ({}, {})", self.tile_x, self.tile_y).into();
+            for field in ["tile_type", "frame", "paint", "tile_paint"] {
+                if let Some(value) = cell.get_mut(field) {
+                    *value = Value::Null;
+                }
+            }
+            // Active, half brick, actuator and inactive; tile paint and slope;
+            // fullbright and invisible tile. Leave wiring and liquid untouched.
+            [0xe1, 0x74, 0x05]
+        } else {
+            return world.remove(key, row, true);
+        };
+        // Only the stored area snapshot has these bits. They have no byte
+        // ranges in the manipulation packet.
+        for (field, mask) in ["flags", "extra", "coatings"].into_iter().zip(masks) {
+            if let Some(bits) = cell[field].as_u64() {
+                cell[field] = (bits & !mask).into();
+            }
+        }
+        world.update(key, row);
+    }
 }
 
 pub(super) struct Handler;
@@ -69,24 +111,12 @@ impl PacketHandler for Handler {
                     row["failed"] = true.into();
                     world.reference(key, row);
                 }
-                0 | 4 | 20 => world.remove(key, row, true),
+                0 | 2 | 4 | 20 => incoming.break_layer(world, key, row),
                 1 | 21 => {
                     let ty = incoming.value as u16;
                     row["tile_type"] = ty.into();
                     row["name"] = format!("{} at ({x}, {y})", catalog::tile(ty)).into();
                     world.update(key, row);
-                }
-                2 => {
-                    row["wall_type"] = serde_json::Value::Null;
-                    row["wall_name"] = serde_json::Value::Null;
-                    if world
-                        .get(key)
-                        .is_some_and(|tile| tile["tile_type"].is_number())
-                    {
-                        world.update(key, row);
-                    } else {
-                        world.remove(key, row, true);
-                    }
                 }
                 3 | 22 => {
                     let ty = incoming.value as u16;

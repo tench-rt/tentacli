@@ -79,12 +79,15 @@ impl PacketHandler for Handler {
                 if let Some(ty) = cell.tile_type {
                     row["name"] = format!("{} at ({x}, {y})", catalog::tile(ty)).into();
                 }
-                if let Some(ty) = cell.wall_type {
-                    row["wall_name"] = catalog::wall(ty).into();
-                    if cell.tile_type.is_none() {
-                        row["name"] = format!("{} wall at ({x}, {y})", catalog::wall(ty)).into();
-                    }
+                // This is a complete cell snapshot. A missing wall must also
+                // replace the previous wall label when merging into a card.
+                let wall = cell.wall_type.map(catalog::wall);
+                if cell.tile_type.is_none()
+                    && let Some(name) = &wall
+                {
+                    row["name"] = format!("{name} wall at ({x}, {y})").into();
                 }
+                row["wall_name"] = wall.into();
                 cells.push((Key::Tile(x, y), row));
             }
         }
