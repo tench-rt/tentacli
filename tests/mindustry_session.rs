@@ -440,11 +440,11 @@ async fn session() -> Result<()> {
     tile.extend(0i32.to_be_bytes());
     send(&mut tcp, &rpc(Opcode::SET_TILE, &tile)).await?;
     client.packet("SET_TILE").await?;
-    let mut datagram = [0; 32];
-    let (n, from) = timeout(Duration::from_secs(2), udp.recv_from(&mut datagram)).await??;
+    let mut request = [0; 32];
+    let (n, from) = timeout(Duration::from_secs(2), udp.recv_from(&mut request)).await??;
     assert_eq!(peer, from);
     assert_eq!(
-        &datagram[..n],
+        &request[..n],
         rpc(Opcode::REQUEST_BLOCK_SNAPSHOT, &0u32.to_be_bytes())
     );
     let mut block = 0u32.to_be_bytes().to_vec();
@@ -479,6 +479,17 @@ async fn session() -> Result<()> {
     .await?;
     client.packet("PLAYER_DISCONNECT").await?;
     assert!((source.inspect)(&*client.context.read().await, 7).is_none());
+    // Replay the earlier UDP datagram after the TCP disconnect. It stays
+    // inspectable in Packets without resurrecting Nova or emitting a spawn.
+    udp.send_to(&datagram, peer).await?;
+    let late = client.packet("ENTITY_SNAPSHOT").await?;
+    assert!((source.inspect)(&*client.context.read().await, 7).is_none());
+    assert!(
+        Processors.activity_source().unwrap()(&late)
+            .events
+            .iter()
+            .all(|e| !e.objects.contains(&7))
+    );
     send(&mut tcp, &rpc(Opcode::WORLD_DATA_BEGIN, &[])).await?;
     client.packet("WORLD_DATA_BEGIN").await?;
     assert!((source.list)(&*client.context.read().await).is_empty());
@@ -552,6 +563,12 @@ async fn session() -> Result<()> {
                 .find(|p| p.metadata.packet_name == "ENTITY_SNAPSHOT")
                 .unwrap();
             assert_eq!(restored.content.json, snapshot.content.json);
+            let restored_late = packets
+                .iter()
+                .rev()
+                .find(|p| p.metadata.packet_name == "ENTITY_SNAPSHOT")
+                .unwrap();
+            assert_eq!(restored_late.content.json, late.content.json);
             assert_eq!(
                 restored.field_bits("entities/1/x"),
                 snapshot.field_bits("entities/1/x")

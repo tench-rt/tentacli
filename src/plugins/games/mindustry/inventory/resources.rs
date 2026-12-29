@@ -202,7 +202,10 @@ pub fn aggregate(row: &mut Value) {
 // Snapshot replacements and explicit clears also reference stacks that disappeared.
 // Keep those IDs in the packet for history and filters, never in the next live list.
 pub fn link(world: &World, row: &mut Value, replace: bool) {
-    let removed = row["change"] == "destroyed" || row["change"] == "appeared";
+    let removed = matches!(
+        row["change"].as_str(),
+        Some("destroyed" | "appeared" | "picked_up")
+    );
     if !removed
         && ![Item, Liquid]
             .into_iter()

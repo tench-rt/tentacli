@@ -27,6 +27,8 @@ impl PacketHandler for Handler {
         context: SharedContext,
     ) -> anyhow::Result<Vec<HandlerOutput>> {
         Incoming::unpack(packet)?;
-        decode::remove(packet, context, "Unit", "left").await
+        // InputHandler.unitEnteredPayload clears NetClient's removed flag so
+        // the unit can be synchronized again when unloaded.
+        decode::remove(packet, context, "unit_id", "Unit", "picked_up").await
     }
 }

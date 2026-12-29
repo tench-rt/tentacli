@@ -27,6 +27,8 @@ impl PacketHandler for Handler {
         context: SharedContext,
     ) -> anyhow::Result<Vec<HandlerOutput>> {
         Incoming::unpack(packet)?;
-        decode::describe(packet, context, None).await
+        // PayloadComp.pickup removes the target from Groups.unit. The carrier
+        // keeps its sync ID and remains in the world.
+        decode::remove(packet, context, "target_id", "Unit", "picked_up").await
     }
 }

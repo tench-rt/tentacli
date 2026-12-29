@@ -184,7 +184,7 @@ pub(super) async fn read_rows(
         let prefix = format!("entities/{i}/");
         let header = fields.record::<Entity>(&prefix)?;
         let class = header.class_id;
-        let mut row = serde_json::to_value(header)?;
+        let mut row = serde_json::to_value(&header)?;
         let kind = match class {
             12 => {
                 fields.append::<Player>(&prefix, &mut row)?;
@@ -210,7 +210,15 @@ pub(super) async fn read_rows(
             }
         };
         row["kind"] = kind.into();
-        objects::observe(world, &mut row);
+        // NetClient.readSyncEntity and TypeIO.readUnitContainer both consume
+        // readSync before deciding whether to add the entity. There is no row
+        // length to skip. Keep stale data in Packets only.
+        if world.retired.contains(&header.object_id) {
+            row["stale"] = true.into();
+            row["change"] = "unchanged".into();
+        } else {
+            objects::observe(world, &mut row);
+        }
         rows.push(row);
     }
     if data.get("undecoded_from").is_some() {

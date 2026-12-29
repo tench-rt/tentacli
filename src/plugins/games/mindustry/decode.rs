@@ -24,15 +24,18 @@ pub(super) async fn describe(
 pub(super) async fn remove(
     packet: &mut Packet,
     context: SharedContext,
+    key: &str,
     kind: &str,
     change: &str,
 ) -> Result<Vec<HandlerOutput>> {
     let ctx = context.read().await;
     let world = ctx.get::<World>().context("Missing Mindustry world")?;
     let mut row = fields(packet, world, None)?;
-    let Some(id) = row["object_id"]
+    // A pickup can reference both a carrier and its target. A null target
+    // must not fall back to the carrier. Tag 1 references a block, not a unit.
+    let Some(id) = row[key]
         .as_u64()
-        .or_else(|| row["unit_id"].as_u64())
+        .filter(|&id| kind != "Unit" || id <= u64::from(u32::MAX))
     else {
         packet.set_json(serialize_packet_json(&row)?);
         return Ok(vec![]);

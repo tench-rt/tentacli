@@ -600,6 +600,126 @@ async fn mindustry_payload_unit_preserves_the_next_player_and_its_offsets() -> a
 }
 
 #[tokio::test]
+async fn mindustry_retired_sync_ids_consume_late_rows_without_respawning() -> anyhow::Result<()> {
+    let source = Processors.object_source().unwrap();
+    let collect = Processors.activity_source().unwrap();
+    let ctx = context().await?;
+    process(&ctx, mining_world()).await?;
+    let mut unit = 91u32.to_be_bytes().to_vec();
+    unit.push(3); // UnitEntity
+    unit.extend(unit_data(false, None));
+    let departed = player(7, Some("Nova"), 24.0);
+    let next = player(18, Some("Iris"), 88.0);
+    process(&ctx, entities(&[departed.clone(), unit.clone()])).await?;
+    process(&ctx, frame(Opcode::UNIT_DEATH, &91u32.to_be_bytes())).await?;
+    process(&ctx, frame(Opcode::PLAYER_DISCONNECT, &7u32.to_be_bytes())).await?;
+
+    // UDP can deliver the old rows after both reliable removals. Each still
+    // consumes its fields, so the third record starts at its original offset.
+    let start = 4 + unit.len() + departed.len();
+    let late = process(&ctx, entities(&[unit.clone(), departed, next])).await?;
+    let data: Value = serde_json::from_str(&late.content.json)?;
+    assert_eq!(data["entities"][0]["stale"], true);
+    assert_eq!(data["entities"][1]["stale"], true);
+    assert_eq!(data["entities"][2]["name"], "Iris");
+    assert_eq!(
+        late.field_bits("entities/2/object_id"),
+        Some(start * 8..(start + 4) * 8)
+    );
+    let events = collect(&late).events;
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].objects, [18]);
+    assert!((source.inspect)(&*ctx.read().await, 7).is_none());
+    let spawn = process(&ctx, frame(Opcode::UNIT_SPAWN, &unit)).await?;
+    assert!(collect(&spawn).events.is_empty());
+    assert!((source.inspect)(&*ctx.read().await, 91).is_none());
+
+    // A reliable destroy can even arrive before this unit was first seen.
+    process(&ctx, frame(Opcode::UNIT_DESTROY, &92u32.to_be_bytes())).await?;
+    let mut unseen = unit.clone();
+    unseen[..4].copy_from_slice(&92u32.to_be_bytes());
+    process(&ctx, entities(&[unseen])).await?;
+    assert!((source.inspect)(&*ctx.read().await, 92).is_none());
+
+    // A new map can use the same IDs. Fog of war also permits a later reveal.
+    process(&ctx, frame(Opcode::WORLD_DATA_BEGIN, &[])).await?;
+    process(&ctx, mining_world()).await?;
+    process(&ctx, frame(Opcode::UNIT_SPAWN, &unit)).await?;
+    assert!((source.inspect)(&*ctx.read().await, 91).is_some());
+    let mut hidden = 1u32.to_be_bytes().to_vec();
+    hidden.extend(91u32.to_be_bytes());
+    process(&ctx, frame(Opcode::HIDDEN_SNAPSHOT, &hidden)).await?;
+    assert!((source.inspect)(&*ctx.read().await, 91).is_none());
+    process(&ctx, entities(&[unit])).await?;
+    assert!((source.inspect)(&*ctx.read().await, 91).is_some());
+    Ok(())
+}
+
+#[tokio::test]
+async fn mindustry_payload_pickups_distinguish_carrier_cargo_and_source() -> anyhow::Result<()> {
+    use super::{fixtures, objects::building_id, world::World};
+    let ctx = context().await?;
+    let source = Processors.object_source().unwrap();
+    process(&ctx, mining_world()).await?;
+    for wire in fixtures::transport_tiles() {
+        process(&ctx, wire).await?;
+    }
+    let stocks = || fixtures::logistics(&[1], None);
+    let snapshot = process(&ctx, stocks()).await?;
+    let data: Value = serde_json::from_str(&snapshot.content.json)?;
+    let stack = data["buildings"][0]["item_stack_ids"][0].as_u64().unwrap();
+    let carrier = [2, 0, 0, 0, 7]; // TypeIO unit reference
+    let mut pickup = carrier.to_vec();
+    pickup.extend(0u32.to_be_bytes()); // Conveyor at (0, 0)
+    pickup.push(0); // Take stored cargo only
+    process(&ctx, frame(Opcode::PICKED_BUILD_PAYLOAD, &pickup)).await?;
+    assert!((source.inspect)(&*ctx.read().await, stack).is_some());
+
+    *pickup.last_mut().unwrap() = 1; // Lift the building itself
+    let packet = process(&ctx, frame(Opcode::PICKED_BUILD_PAYLOAD, &pickup)).await?;
+    let events = Processors.activity_source().unwrap()(&packet).events;
+    assert_eq!(events[0].path, "tile");
+    assert_eq!(packet.field_bits(&events[0].path), Some(40..72));
+    for id in [7, building_id(0), stack] {
+        assert!(events[0].objects.contains(&id));
+    }
+    process(&ctx, stocks()).await?; // Last reply from the old conveyor
+    {
+        let guard = ctx.read().await;
+        let world = guard.get::<World>().unwrap();
+        assert_eq!(world.terrain.block(0), Some(0));
+        assert!(!world.logistics.contains(&building_id(0)));
+        assert!((source.inspect)(&guard, building_id(0)).is_none());
+        assert!((source.inspect)(&guard, stack).is_none());
+    }
+
+    // Picking up a unit removes the target, never the carrier. Cargo can reappear.
+    let unit = |id: u32| {
+        let mut row = id.to_be_bytes().to_vec();
+        row.push(3);
+        row.extend(unit_data(false, None));
+        row
+    };
+    process(&ctx, entities(&[unit(7), unit(8)])).await?;
+    // A missing building reference must not remove the carrier as a fallback.
+    pickup[5..9].copy_from_slice(&u32::MAX.to_be_bytes());
+    process(&ctx, frame(Opcode::PICKED_BUILD_PAYLOAD, &pickup)).await?;
+    assert!((source.inspect)(&*ctx.read().await, 7).is_some());
+    let mut take = carrier.to_vec();
+    take.extend([2, 0, 0, 0, 8]);
+    let packet = process(&ctx, frame(Opcode::PICKED_UNIT_PAYLOAD, &take)).await?;
+    assert_eq!(
+        Processors.activity_source().unwrap()(&packet).events[0].path,
+        "target/id"
+    );
+    assert!((source.inspect)(&*ctx.read().await, 7).is_some());
+    assert!((source.inspect)(&*ctx.read().await, 8).is_none());
+    process(&ctx, entities(&[unit(8)])).await?;
+    assert!((source.inspect)(&*ctx.read().await, 8).is_some());
+    Ok(())
+}
+
+#[tokio::test]
 async fn mindustry_core_resources_follow_content_and_wave_changes() -> anyhow::Result<()> {
     use super::world::World;
     let ctx = context().await?;

@@ -29,7 +29,13 @@ impl PacketHandler for Handler {
         packet: &mut Packet,
         context: SharedContext,
     ) -> anyhow::Result<Vec<HandlerOutput>> {
-        Incoming::unpack(packet)?;
-        decode::describe(packet, context, None).await
+        let pickup = Incoming::unpack(packet)?;
+        // InputHandler.pickedBuildPayload removes the ground tile even when
+        // the carrier is hidden by fog. Taking stored cargo keeps the source.
+        if pickup.on_ground != 0 {
+            decode::remove(packet, context, "building_id", "Building", "picked_up").await
+        } else {
+            decode::describe(packet, context, None).await
+        }
     }
 }

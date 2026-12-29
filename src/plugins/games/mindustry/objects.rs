@@ -317,7 +317,7 @@ pub(super) fn apply(world: &mut World, row: &Value) {
     if id >> 32 == 1
         && let Some(tile) = world.terrain.tile_mut(id as u32)
     {
-        if row["change"] == "destroyed" {
+        if matches!(row["change"].as_str(), Some("destroyed" | "picked_up")) {
             tile.block = 0;
         } else if let Some(block) = row["block"].as_u64() {
             tile.block = block as u16;
@@ -325,8 +325,16 @@ pub(super) fn apply(world: &mut World, row: &Value) {
     }
     if matches!(
         row["change"].as_str(),
-        Some("destroyed" | "hidden" | "left")
+        Some("destroyed" | "hidden" | "left" | "picked_up")
     ) {
+        // UnitComp.handleSyncHidden and PayloadComp.pickup allow the ID to
+        // return. Permanent removals also apply before the first snapshot.
+        // Packed building IDs live outside the 32-bit Groups.sync namespace.
+        if matches!(row["change"].as_str(), Some("destroyed" | "left"))
+            && let Ok(sync_id) = u32::try_from(id)
+        {
+            world.retired.insert(sync_id);
+        }
         world.objects.remove(&id);
         world.cores.remove(&id);
         world.logistics.remove(&id);

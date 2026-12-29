@@ -17,6 +17,6 @@ impl PacketHandler for Handler {
         context: SharedContext,
     ) -> anyhow::Result<Vec<HandlerOutput>> {
         Incoming::unpack(packet)?;
-        decode::remove(packet, context, "Unit", "left").await
+        decode::remove(packet, context, "unit_id", "Unit", "left").await
     }
 }

@@ -11,6 +11,9 @@ pub struct World {
     pub terrain: Terrain,
     // NetworkIO.writeWorld assigns the observer a player ID. Only its team may be queried.
     pub player_id: Option<u32>,
+    // NetClient.removed is scoped to the current map. An unreliable packet may
+    // still mention a sync ID after the reliable removal has already arrived.
+    pub retired: BTreeSet<u32>,
     // Index centers once. State snapshots arrive even on maps with thousands of buildings.
     pub cores: BTreeSet<u64>,
     pub logistics: BTreeSet<u64>,

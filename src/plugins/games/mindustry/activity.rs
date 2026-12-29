@@ -190,6 +190,7 @@ fn observation(packet: &Packet, row: &Value, prefix: &str) -> Activity {
         Some("appeared") => ("SPAWN", "appeared", ActivityTransition::Appeared),
         Some("destroyed") => ("DESTROY", "destroyed", ActivityTransition::Destroyed),
         Some("left") => ("LEAVE", "left", ActivityTransition::LeftView),
+        Some("picked_up") => ("PICKUP", "picked up", ActivityTransition::LeftView),
         Some("hidden") => ("HIDE", "hidden by fog", ActivityTransition::LeftView),
         _ if row.get("config").is_some() => ("CONFIG", "configured", ActivityTransition::Other),
         _ if row["kind"] == "Team" => ("RESOURCES", "changed", ActivityTransition::Other),
@@ -263,6 +264,8 @@ fn observation(packet: &Packet, row: &Value, prefix: &str) -> Activity {
         "MINING" => &["mine_tile"],
         "SYNC" => &["x", "health", "object_id"],
         "BUILDING" => &["health", "tile"],
+        "PICKUP" if row["kind"] == "Building" => &["tile"],
+        "PICKUP" => &["target/id", "unit/id"],
         _ => &["object_id", "tile", "name", "block", "unit/id", "team"],
     };
     // FillTileBlocks encodes one shared block ID and two corners. The derived
