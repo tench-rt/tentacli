@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use binrw::BinRead;
 
@@ -73,7 +73,13 @@ pub fn load(level: &str, crc: u32) -> HashMap<u16, Brush> {
         .flatten()
         {
             roots.push(base.join("cstrike/maps"));
+            roots.push(base.join("cstrike_downloads/maps"));
             roots.push(base.join("hlds/cstrike/maps"));
+        }
+        #[cfg(windows)]
+        if let Some(programs) = std::env::var_os("ProgramFiles(x86)") {
+            let install = PathBuf::from(programs).join("Steam/steamapps/common/Half-Life");
+            roots.extend(installed_maps(&install));
         }
     }
     roots.dedup();
@@ -83,21 +89,51 @@ pub fn load(level: &str, crc: u32) -> HashMap<u16, Brush> {
         .unwrap_or_default()
 }
 
-fn load_file(dir: &Path, name: &str, crc: u32) -> Option<HashMap<u16, Brush>> {
+fn open_map(dir: &Path, name: &str) -> Option<File> {
     let dir = dir.canonicalize().ok()?;
     let path = dir.join(name).canonicalize().ok()?;
     if path.parent()? != dir || !path.is_file() {
         return None;
     }
-    let mut file = File::open(path).ok()?;
+    File::open(path).ok()
+}
+
+fn load_file(dir: &Path, name: &str, crc: u32) -> Option<HashMap<u16, Brush>> {
+    let mut file = open_map(dir, name)?;
     let length = file.metadata().ok()?.len();
     parse(&mut file, length, crc)
+}
+
+// Steam keeps maps obtained in-game in cstrike_downloads/maps alongside
+// cstrike/maps (e.g. fy_snow). Only these known installation subfolders
+// may supply the local file. Do not follow a link outside the game.
+fn installed_maps(install: &Path) -> Vec<PathBuf> {
+    let Ok(root) = install.canonicalize() else {
+        return Vec::new();
+    };
+    ["cstrike", "cstrike_downloads"]
+        .into_iter()
+        .filter_map(|folder| {
+            let expected = root.join(folder).join("maps");
+            let dir = expected.canonicalize().ok()?;
+            (dir == expected).then_some(dir)
+        })
+        .collect()
+}
+
+pub fn local_crc(game_dir: &Path, level: &str) -> Option<u32> {
+    let name = filename(level)?;
+    let mut file = installed_maps(game_dir.parent()?)
+        .into_iter()
+        .find_map(|dir| open_map(&dir, name))?;
+    let length = file.metadata().ok()?.len();
+    checksum(&mut file, length).map(|(_, crc)| crc)
 }
 
 // ReHLDS engine/crc.cpp CRC_MapFile processes lumps 1..14 in header
 // order, without CRC32_Final. Lump 0 (entity text) is excluded, so these
 // names describe the local map and may differ on modified servers.
-fn parse(file: &mut (impl Read + Seek), length: u64, crc: u32) -> Option<HashMap<u16, Brush>> {
+fn checksum(file: &mut (impl Read + Seek), length: u64) -> Option<(Header, u32)> {
     let header = Header::read(file).ok()?;
     // Local work limits, not format limits. A missing, unsupported or
     // malformed BSP never prevents the observer from reading the stream.
@@ -123,7 +159,11 @@ fn parse(file: &mut (impl Read + Seek), length: u64, crc: u32) -> Option<HashMap
             remaining -= count;
         }
     }
-    let map_crc = !hasher.finalize();
+    Some((header, !hasher.finalize()))
+}
+
+fn parse(file: &mut (impl Read + Seek), length: u64, crc: u32) -> Option<HashMap<u16, Brush>> {
+    let (header, map_crc) = checksum(file, length)?;
     if map_crc != crc {
         return None;
     }
@@ -215,6 +255,30 @@ fn brushes(mut text: &str) -> HashMap<u16, Brush> {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[cfg(feature = "recording")]
+    #[test]
+    fn cs16_custom_map_uses_installed_downloads_and_checks_the_file() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let game = root.path().join("cstrike");
+        let downloads = root.path().join("cstrike_downloads/maps");
+        std::fs::create_dir_all(game.join("maps"))?;
+        std::fs::create_dir_all(&downloads)?;
+        // A v30 header with only the plane lump populated.
+        let mut bytes = vec![0u8; 124];
+        bytes[..4].copy_from_slice(&30u32.to_le_bytes());
+        bytes[12..16].copy_from_slice(&124u32.to_le_bytes());
+        bytes[16..20].copy_from_slice(&3u32.to_le_bytes());
+        bytes.extend(b"xyz");
+        std::fs::write(downloads.join("fy_snow.bsp"), bytes)?;
+        assert_eq!(
+            local_crc(&game, "maps/fy_snow.bsp"),
+            Some(!crc32fast::hash(b"xyz"))
+        );
+        assert_eq!(local_crc(&game, "maps/../fy_snow.bsp"), None);
+        assert_eq!(local_crc(&game, "maps/missing.bsp"), None);
+        Ok(())
+    }
 
     #[test]
     fn only_a_local_matching_map_can_supply_vehicle_metadata() {

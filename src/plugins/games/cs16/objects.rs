@@ -101,6 +101,7 @@ pub struct Bomb {
 
 #[derive(Clone, Default)]
 pub struct Game {
+    pub joining: super::teams::Join,
     pub weapons: Arc<BTreeMap<u8, String>>,
     pub stats: BTreeMap<u16, Stats>,
     pub scores: BTreeMap<String, (i16, u32)>,
@@ -204,6 +205,12 @@ impl<'a> View<'a> {
     }
 
     fn position(&self, slot: u16) -> Option<[f32; 3]> {
+        if self.state.playing
+            && slot == self.state.local_slot
+            && let Some(xyz) = self.state.client_position()
+        {
+            return Some(xyz);
+        }
         self.state
             .fields(slot)
             .and_then(State::position)
@@ -353,6 +360,9 @@ impl<'a> View<'a> {
         }
         match key {
             0..TEAMS => {
+                if self.state.playing && key == self.state.local_slot {
+                    card["local_player"] = json!(true);
+                }
                 if let Some(fields) = self.state.fields(key) {
                     // The model seen in the snapshot may be overridden by
                     // a mod independently of the player's userinfo choice.

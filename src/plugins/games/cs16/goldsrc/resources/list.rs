@@ -1,4 +1,5 @@
 use crate::plugins::games::cs16::message::command_handler;
+use anyhow::ensure;
 use serde_json::json;
 
 // Server::ParseResourceList reads packed strings without byte alignment.
@@ -41,6 +42,8 @@ command_handler!(|d, s| {
         entries.push(row);
     }
     let mut checks = Vec::new();
+    let mut previous = 0u32;
+    let mut requested = Vec::new();
     if d.take(1)? != 0 {
         while d.take(1)? != 0 {
             let relative = d.take(1)? != 0;
@@ -48,13 +51,33 @@ command_handler!(|d, s| {
                 &format!("checks/{}/index", checks.len()),
                 if relative { 5 } else { 10 },
             )?;
-            checks.push(json!({"relative":relative,"index":index}));
+            // SV_SendConsistencyList references positions in this list,
+            // independently of the model, event and sound index spaces.
+            let position = if relative { previous + index } else { index };
+            ensure!(
+                position < count && (checks.is_empty() || position > previous),
+                "Invalid consistency resource index {position}"
+            );
+            let resource = &entries[position as usize];
+            checks.push(json!({"relative":relative,"index":index,"position":position,"name":resource["name"]}));
+            if s.playing {
+                requested.push(super::Check {
+                    position,
+                    name: resource["name"].as_str().unwrap().into(),
+                    bounds: resource.get("reserved").is_some(),
+                });
+            }
+            previous = position;
         }
     }
     s.models = std::sync::Arc::new(models);
     s.sounds = std::sync::Arc::new(sounds);
     s.events = std::sync::Arc::new(events);
-    s.response
-        .send(format!("spawn {} {}", s.generation, s.spawn_crc));
+    if s.playing {
+        s.response.checks = Some(requested);
+    } else {
+        s.response
+            .send(format!("spawn {} {}", s.generation, s.spawn_crc));
+    }
     Ok(json!({"count":count,"resources":entries,"checks":checks}))
 });

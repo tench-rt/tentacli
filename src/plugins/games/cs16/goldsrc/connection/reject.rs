@@ -17,18 +17,29 @@ impl PacketHandler for Handler {
         let reason = types::text(packet, "reason");
         // Only a pending challenge or connect can be refused. An old
         // connectionless rejection must never drop an established channel.
-        if !context
-            .read()
-            .await
-            .get::<Live>()
-            .is_some_and(|live| !live.connected())
-        {
+        let ctx = context.read().await;
+        let Some(live) = ctx.get::<Live>().filter(|live| !live.connected()) else {
             return Ok(vec![]);
+        };
+        let mut text = format!("CS 1.6 connection refused: {reason}");
+        if live.config.team.is_player()
+            && (reason.eq_ignore_ascii_case("STEAM validation rejected")
+                || reason.eq_ignore_ascii_case("STEAM verification rejected"))
+        {
+            text.push_str(". The server rejected the Steam login before team selection.");
+            if live
+                .config
+                .host
+                .parse::<std::net::SocketAddrV4>()
+                .is_ok_and(|addr| addr.ip().is_loopback())
+            {
+                text.push_str(" Check the host's LAN settings. A second player may need a separate Steam account.");
+            }
         }
         Ok(vec![
             HandlerOutput::Messages(vec![Message {
                 msg_type: MsgType::Error,
-                text: format!("HLTV connection refused: {reason}"),
+                text,
             }]),
             HandlerOutput::Requests(vec![Request::Disconnect(1)]),
         ])

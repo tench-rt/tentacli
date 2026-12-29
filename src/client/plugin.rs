@@ -246,6 +246,11 @@ pub trait NetworkPlugin: Send + Sync + Any
 where
     Self: 'static,
 {
+    /// Initialize native libraries that print to the terminal before a
+    /// core plugin starts drawing. Surface any failure on the connection
+    /// that needs the library so other protocols can still run.
+    fn prepare_runtime(&self) {}
+
     /// Own the command receiver for this label until shutdown. The supplied
     /// packet channel belongs to the first attempt only. Subsequent attempts
     /// get fresh channels, which are exposed to the plugin via on_connect.
@@ -859,6 +864,10 @@ impl<T, const ENABLED: bool> NetworkPlugin for OutgoingPolicy<T, ENABLED>
 where
     T: NetworkPlugin + Send + Sync + 'static,
 {
+    fn prepare_runtime(&self) {
+        self.0.prepare_runtime();
+    }
+
     fn session_profile(&self) -> Option<SessionProfile> {
         self.0.session_profile()
     }

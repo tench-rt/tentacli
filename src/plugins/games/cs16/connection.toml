@@ -1,11 +1,20 @@
 [connection]
-# HLDS or ReHLDS game port, not the downstream HLTV broadcast port.
+# Address of a listen server, HLDS or ReHLDS.
 host = "127.0.0.1:27015"
-name = "Tentacli HLTV"
+name = "Tentacli"
 password = ""
+# "spectator" uses HLTV and needs no Steam client. "ct" and "t" join
+# the selected team and stand still. Restart Tentacli to change teams.
+team = "spectator"
+
+# For a playing team, sign in to Steam with CS 1.6 installed. Put the
+# Steamworks runtime for this executable beside it (steam_api64.dll on
+# Windows x64), or set TENTACLI_STEAM_API to its absolute path.
+# Set SteamAppId=10 or put 10 in steam_appid.txt in the working directory.
 
 # For local brush names set TENTACLI_CS16_MAPS_DIR to cstrike/maps.
-# Tentacli also checks cstrike/maps and hlds/cstrike/maps beside the executable.
+# Custom maps already in Steam's cstrike_downloads/maps are supported.
+# For a standalone observer, cstrike/maps and hlds/cstrike/maps also work.
 # No server-supplied assets are downloaded.
 
 [recording]

@@ -21,7 +21,7 @@ command_handler!(|d, s| {
         s.response.reconnect = true;
         s.response.send("new");
     } else if text.trim().eq_ignore_ascii_case("retry") {
-        s.response.disconnect = true;
+        s.response.disconnect = Some(2);
     }
     Ok(json!({"text":text}))
 });

@@ -1,5 +1,5 @@
-//! CS 1.6 observer connecting to the game server as an HLTV proxy.
-//! No gameplay input, downstream listener or game installation is required.
+//! CS 1.6 observer. HLTV is the default. An opt-in Steam client can
+//! join a playing team without launching the graphical game.
 
 mod activity;
 mod chat;
@@ -21,7 +21,7 @@ mod teams;
 #[cfg(test)]
 mod tests;
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -33,6 +33,7 @@ use crate::client::prelude::*;
 use config::Config;
 use goldsrc::{
     channel::Live,
+    connection::{SteamRuntime, SteamSession},
     network::{PacketReader, PacketSerializer},
     state::State,
 };
@@ -45,13 +46,14 @@ use objects::Game;
 #[derive(Default)]
 pub struct Cs16Plugin {
     config: OnceLock<Config>,
+    steam: OnceLock<Result<Arc<SteamRuntime>, String>>,
 }
 
 impl Cs16Plugin {
     pub fn new(config: Config) -> anyhow::Result<Self> {
-        config.validate()?;
         Ok(Self {
-            config: OnceLock::from(config),
+            config: OnceLock::from(config.prepared()?),
+            steam: OnceLock::new(),
         })
     }
 
@@ -60,13 +62,36 @@ impl Cs16Plugin {
             return Ok(config);
         }
         let config: Config = ConfigParser::parse_from_file(CONFIG)?;
-        config.validate()?;
+        let config = config.prepared()?;
         Ok(self.config.get_or_init(|| config))
+    }
+
+    fn steam(&self) -> anyhow::Result<Arc<SteamRuntime>> {
+        // SteamAPI_Init writes Breakpad diagnostics directly to the
+        // terminal. Initialize once before the TUI and keep the runtime
+        // alive across retries. Each connection gets a fresh ticket.
+        self.steam
+            .get_or_init(|| {
+                SteamRuntime::init()
+                    .map(Arc::new)
+                    .map_err(|e| format!("{e:#}"))
+            })
+            .clone()
+            .map_err(anyhow::Error::msg)
     }
 }
 
 #[async_trait]
 impl NetworkPlugin for Cs16Plugin {
+    fn prepare_runtime(&self) {
+        if self
+            .config()
+            .is_ok_and(|config| config.connection.team.is_player())
+        {
+            let _ = self.steam();
+        }
+    }
+
     fn label(&self) -> ServerLabel {
         PLUGIN_LABEL
     }
@@ -124,10 +149,11 @@ impl NetworkPlugin for Cs16Plugin {
         cancel: &CancellationToken,
         context: SharedContext,
     ) -> anyhow::Result<()> {
-        context
-            .write()
-            .await
-            .insert(Live::new(self.config()?.connection.clone()));
+        let mut live = Live::new(self.config()?.connection.clone());
+        if live.config.team.is_player() {
+            live.steam = Some(SteamSession::new(self.steam()?));
+        }
+        context.write().await.insert(live);
         tokio::spawn(goldsrc::channel::keep_alive(
             context,
             packets,

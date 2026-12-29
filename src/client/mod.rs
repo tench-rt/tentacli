@@ -264,6 +264,7 @@ impl Client {
         if !cfg!(feature = "replay") {
             for loader in inventory::iter::<PluginLoader<dyn NetworkPlugin>> {
                 let plugin = (loader.load)();
+                plugin.prepare_runtime();
                 let (echo_tx, echo_rx) = mpsc::channel(100);
                 echo_senders.insert(plugin.label(), echo_tx);
                 networks.push((plugin, echo_rx));

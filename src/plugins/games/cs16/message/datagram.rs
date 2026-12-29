@@ -49,6 +49,7 @@ impl PacketHandler for Handler {
         {
             let ctx = context.read().await;
             let mut engine = ctx.get::<State>().cloned().unwrap_or_default();
+            engine.playing = packet.content.json == super::super::goldsrc::network::PLAYER_LAYOUT;
             engine.sequence = sequence;
             let game = ctx.get::<Game>().cloned().unwrap_or_default();
             local.write().await.insert(Batch {
@@ -115,6 +116,27 @@ impl PacketHandler for Handler {
             .to_string(),
         );
 
+        // TEN playback uses the recorded player layout without requiring
+        // Steam or reading game files for a connection that no longer exists.
+        if engine.response.checks.is_some() {
+            let dir = context
+                .read()
+                .await
+                .get::<Live>()
+                .and_then(|l| l.steam.as_ref())
+                .map(|session| session.game_dir());
+            if let Some(dir) = dir
+                && let Err(error) =
+                    super::super::goldsrc::resources::prepare(&mut engine, dir).await
+            {
+                outputs.push(HandlerOutput::Messages(vec![Message {
+                    msg_type: MsgType::Error,
+                    text: format!("CS 1.6 admission: {error:#}"),
+                }]));
+                outputs.push(HandlerOutput::Requests(vec![Request::Disconnect(1)]));
+                return Ok(outputs);
+            }
+        }
         let mut response = std::mem::take(&mut engine.response);
         let mut ctx = context.write().await;
         if let Some(live) = ctx.get_mut::<Live>() {
@@ -125,11 +147,25 @@ impl PacketHandler for Handler {
             );
             if response.reconnect {
                 live.phase = Phase::Signon;
+                channel.stop_player();
             }
-            if response.ready {
+            if response.ready && live.phase == Phase::Signon {
+                if live.config.team.is_player()
+                    && let Err(error) = channel.start_player(&engine)
+                {
+                    outputs.push(HandlerOutput::Messages(vec![Message {
+                        msg_type: MsgType::Error,
+                        text: format!("Cannot enter the game: {error:#}"),
+                    }]));
+                    outputs.push(HandlerOutput::Requests(vec![Request::Disconnect(1)]));
+                    return Ok(outputs);
+                }
                 live.phase = Phase::Running;
+                game.joining.begin(live.config.team, &mut response);
             }
-            if response.ready || (live.phase == Phase::Running && game.retry_camera(&engine)) {
+            if !live.config.team.is_player()
+                && (response.ready || (live.phase == Phase::Running && game.retry_camera(&engine)))
+            {
                 // CS CBasePlayer::Radio skips roaming spectators. Request
                 // OBS_IN_EYE after spectate. Observer_SetMode chooses a
                 // valid player or falls back to the free camera.
@@ -139,9 +175,17 @@ impl PacketHandler for Handler {
             channel.delta = engine
                 .frames
                 .back()
-                .filter(|_| !engine.want_full)
+                .filter(|_| {
+                    !engine.want_full && (!engine.playing || !engine.client_frames.is_empty())
+                })
                 .map(|f| f.sequence as u8);
-            if !response.disconnect {
+            if let Some(reason) = response.join_error {
+                outputs.push(HandlerOutput::Messages(vec![Message {
+                    msg_type: MsgType::Error,
+                    text: reason.into(),
+                }]));
+            }
+            if response.disconnect.is_none() {
                 outputs.push(HandlerOutput::Packets(vec![channel.reply()]));
             }
         }
@@ -152,8 +196,8 @@ impl PacketHandler for Handler {
         if response.ready {
             requests.push(Request::Ready);
         }
-        if response.disconnect {
-            requests.push(Request::Disconnect(2));
+        if let Some(reason) = response.disconnect {
+            requests.push(Request::Disconnect(reason));
         }
         outputs.push(HandlerOutput::Requests(requests));
         Ok(outputs)

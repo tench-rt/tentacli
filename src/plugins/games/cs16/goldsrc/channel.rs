@@ -4,8 +4,8 @@ use serde_json::json;
 use tokio::sync::mpsc::Sender;
 use tokio_util::sync::CancellationToken;
 
-use super::munge;
 use super::opcodes::Client;
+use super::{idle::Idle, munge};
 use crate::client::SharedContext;
 use crate::client::prelude::*;
 use crate::plugins::games::cs16::config::Connection;
@@ -28,14 +28,18 @@ pub enum Phase {
 pub enum Command {
     String(String),
     NoResources,
+    Consistency(super::resources::Consistency),
 }
 
 #[derive(Clone, Default)]
 pub struct Response {
     pub commands: Vec<Command>,
+    pub checks: Option<Vec<super::resources::Check>>,
     pub ready: bool,
     pub reconnect: bool,
-    pub disconnect: bool,
+    // Request::Disconnect protocol codes used by Cs16Plugin::recovery_action.
+    pub disconnect: Option<u32>,
+    pub join_error: Option<&'static str>,
 }
 
 impl Response {
@@ -48,6 +52,7 @@ pub struct Live {
     pub config: Connection,
     pub phase: Phase,
     pub channel: Channel,
+    pub steam: Option<super::connection::SteamSession>,
 }
 
 impl Live {
@@ -56,6 +61,7 @@ impl Live {
             config,
             phase: Phase::Challenge,
             channel: Channel::default(),
+            steam: None,
         }
     }
 
@@ -71,6 +77,7 @@ impl Live {
         channel.pending.clear();
         channel.queue = vec![Command::String("dropclient\n".into())];
         channel.delta = None;
+        channel.idle = None;
         Some(channel.reply().content.encoded_body?.into_vec())
     }
 }
@@ -86,10 +93,24 @@ pub struct Channel {
     pending: Vec<Command>,
     pub queue: Vec<Command>,
     pub delta: Option<u8>,
+    idle: Option<Idle>,
     last_send: Option<Instant>,
 }
 
 impl Channel {
+    pub fn start_player(&mut self, state: &super::state::State) -> anyhow::Result<()> {
+        let fields = state
+            .descriptions
+            .get("usercmd_t")
+            .ok_or_else(|| anyhow::anyhow!("Server did not send the usercmd_t table"))?;
+        self.idle = Some(Idle::new(fields)?);
+        Ok(())
+    }
+
+    pub fn stop_player(&mut self) {
+        self.idle = None;
+    }
+
     // ReHLDS HLTV NetChannel::ProcessIncoming. A matching bit from a packet
     // sent before our outstanding command cannot acknowledge that command.
     pub fn receive(&mut self, sequence: u32, ack: u32) {
@@ -115,7 +136,8 @@ impl Channel {
         let reliable = fresh || self.resend;
         self.resend = false;
         self.outgoing += 1;
-        self.last_send = Some(Instant::now());
+        let now = Instant::now();
+        self.last_send = Some(now);
         let seq = self.outgoing | if reliable { RELIABLE } else { 0 };
         let ack = self.incoming | self.incoming_bit;
         let mut wire = [seq.to_le_bytes(), ack.to_le_bytes()].concat();
@@ -144,14 +166,28 @@ impl Channel {
                         json!(text),
                         [text.as_bytes(), &[0]].concat(),
                     ),
-                    // An HLTV observer advertises zero custom files.
+                    // Tentacli advertises zero custom files.
                     Command::NoResources => (Client::CLC_RESOURCELIST, json!(0), vec![0, 0]),
+                    Command::Consistency(checks) => {
+                        let length = checks.data.len() as u16;
+                        let mut bytes = length.to_le_bytes().to_vec();
+                        bytes.extend_from_slice(&checks.data);
+                        (
+                            Client::CLC_FILECONSISTENCY,
+                            json!({"files_checked":checks.count,"size":length}),
+                            bytes,
+                        )
+                    }
                 };
                 if main == Client::CLC_NOP {
                     main = code;
                 }
                 wire.push(code);
                 wire.extend_from_slice(&bytes);
+                if let Command::Consistency(checks) = cmd {
+                    let start = wire.len() - checks.data.len();
+                    munge::command(&mut wire[start..], checks.generation);
+                }
                 data["commands"].as_array_mut().unwrap().push(value);
                 packet.metadata.offsets_info.insert(
                     format!("commands/{index}"),
@@ -163,8 +199,35 @@ impl Channel {
                 body.extend(bytes);
             }
         }
-        if let Some(base) = self.delta {
+        if let Some(frame) = self
+            .idle
+            .as_mut()
+            .and_then(|idle| idle.next(now, self.outgoing))
+        {
             if !reliable {
+                main = Client::CLC_MOVE;
+            }
+            wire.push(Client::CLC_MOVE);
+            let start = wire.len();
+            wire.extend_from_slice(&frame.bytes);
+            munge::command(&mut wire[start + 2..], self.outgoing);
+            data["frame"] = json!({"msec":frame.msec, "input":"No buttons or movement"});
+            let bit = body.len() * 8 + frame.time_bit;
+            packet.metadata.offsets_info.insert(
+                "frame/msec".into(),
+                MetadataValue {
+                    offset: bit / 8,
+                    size: 2,
+                },
+            );
+            packet
+                .metadata
+                .bit_ranges
+                .insert("frame/msec".into(), bit..bit + 8);
+            body.extend(frame.bytes);
+        }
+        if let Some(base) = self.delta {
+            if main == Client::CLC_NOP {
                 main = Client::CLC_DELTA;
             }
             wire.extend([Client::CLC_DELTA, base]);
@@ -192,7 +255,7 @@ impl Channel {
 }
 
 // Most ACKs go out immediately with a server update. Keep a paused game
-// alive on the same socket, without generating movement or player input.
+// connected on the same socket. No player controls are pressed.
 pub async fn keep_alive(
     context: SharedContext,
     packets: Sender<Vec<Packet>>,

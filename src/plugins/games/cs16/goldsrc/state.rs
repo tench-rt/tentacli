@@ -65,6 +65,8 @@ pub struct State {
     pub map_crc: u32,
     pub spawn_crc: i32,
     pub max_clients: u8,
+    pub local_slot: u16,
+    pub playing: bool,
     pub level: String,
     pub registered: Arc<HashMap<u8, Registration>>,
     pub descriptions: Arc<HashMap<String, Vec<Field>>>,
@@ -76,6 +78,9 @@ pub struct State {
     pub baselines: Arc<Entities>,
     pub instanced: Arc<Vec<Entity>>,
     pub frames: VecDeque<Arc<Snapshot>>,
+    // The local client's origin is normally suppressed in packetentities.
+    // Its separate delta stream refers to the same server sequences.
+    pub client_frames: VecDeque<(u32, Entity)>,
     pub want_full: bool,
     pub response: Response,
 }
@@ -127,6 +132,27 @@ impl State {
 
     pub fn name(&self, id: u16) -> String {
         self.label(id, self.fields(id))
+    }
+
+    pub fn client_position(&self) -> Option<[f32; 3]> {
+        let (_, fields) = self.client_frames.back()?;
+        // FL_SPECTATOR and the observer mode in iuser1 describe a camera
+        // during sign-on or after death, not a living player's position.
+        if fields
+            .get("flags")
+            .and_then(Value::as_i64)
+            .unwrap_or_default()
+            & (1 << 26)
+            != 0
+            || fields
+                .get("iuser1")
+                .and_then(Value::as_i64)
+                .unwrap_or_default()
+                != 0
+        {
+            return None;
+        }
+        Self::position(fields)
     }
 
     pub fn fields(&self, id: u16) -> Option<&Fields> {
@@ -238,6 +264,7 @@ impl State {
     pub fn reset(&mut self) {
         *self = Self {
             epoch: self.epoch.wrapping_add(1),
+            playing: self.playing,
             sequence: self.sequence,
             response: std::mem::take(&mut self.response),
             ..Self::default()

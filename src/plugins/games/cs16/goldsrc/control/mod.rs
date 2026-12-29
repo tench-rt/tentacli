@@ -1,6 +1,7 @@
 mod add_yaw;
 mod cd_track;
 mod center_print;
+mod client_data;
 mod console;
 mod cvar_query;
 mod empty;
@@ -35,9 +36,8 @@ impl Processor for ControlProcessor {
             return Ok(vec![]);
         };
         Ok(match *code {
-            Opcode::SVC_NOP | Opcode::SVC_CHOKE | Opcode::SVC_CLIENTDATA => {
-                vec![Box::new(empty::Handler)]
-            }
+            Opcode::SVC_NOP | Opcode::SVC_CHOKE => vec![Box::new(empty::Handler)],
+            Opcode::SVC_CLIENTDATA => vec![Box::new(client_data::Handler)],
             Opcode::SVC_TIME => vec![Box::new(time::Handler)],
             Opcode::SVC_PINGS => vec![Box::new(pings::Handler)],
             Opcode::SVC_PRINT => vec![Box::new(console::Handler)],
