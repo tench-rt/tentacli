@@ -1,0 +1,21 @@
+use async_trait::async_trait;
+
+use super::types::Wall;
+use crate::client::SharedContext;
+use crate::client::prelude::*;
+use crate::plugins::games::barony::frame;
+
+// WALD clears the obstacle cell at the given tile and leaves the ceiling intact.
+pub(super) struct Handler;
+
+#[async_trait]
+impl PacketHandler for Handler {
+    async fn handle(
+        &mut self,
+        packet: &mut Packet,
+        _: SharedContext,
+    ) -> anyhow::Result<Vec<HandlerOutput>> {
+        frame::unpack(packet, Wall::unpack)?;
+        Ok(vec![])
+    }
+}

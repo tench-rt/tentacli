@@ -198,6 +198,38 @@ async fn handshake_validates_the_echo_before_sending_connect() -> Result<()> {
 }
 
 #[tokio::test]
+async fn connect_response_echoes_the_signed_server_challenge() -> Result<()> {
+    // The response echoes the server's signed decimal challenge. The client
+    // nonce (123 in this fixture) was only needed for challengeResponse.
+    for legacy in [true, false] {
+        let mut s = session(legacy);
+        s.phase = Phase::Connecting;
+        s.challenge = (-77i32) as u32;
+        let ctx = Arc::new(RwLock::new(context(s)));
+        for (body, accepted) in [("123", false), ("  -77\0", true), ("", legacy)] {
+            let mut packet = Packet::default();
+            packet.set_opcode(ConnectionlessOpcode::CONNECT_RESPONSE.into());
+            packet.set_body(body.as_bytes().to_vec());
+            let outputs = dispatch(&mut packet, ctx.clone()).await?;
+            let sent = outputs
+                .iter()
+                .any(|out| matches!(out, HandlerOutput::Packets(_)));
+            assert_eq!(sent, accepted);
+            let data: Value = serde_json::from_str(&packet.content.json)?;
+            if body.is_empty() {
+                assert_eq!(data, serde_json::json!({}));
+                assert!(packet.metadata.offsets_info.is_empty());
+            } else {
+                let word = body.trim_end_matches('\0').trim();
+                assert_eq!(field_bytes(&packet, "challenge"), word.as_bytes());
+                assert_eq!(data, serde_json::json!({"challenge": word.parse::<i32>()?}));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn userinfo_is_private_except_on_the_wire() -> Result<()> {
     let mut s = session(true);
     s.phase = Phase::Challenge;

@@ -12,7 +12,6 @@ mod chat;
 mod chest;
 mod combat;
 pub mod config;
-mod decode;
 mod delivery;
 mod effects;
 mod entity;

@@ -10,15 +10,10 @@ mod network;
 pub mod opcodes;
 pub mod protocol;
 
-use async_trait::async_trait;
-use binrw::BinRead;
 use regex::Regex;
-use serde::Serialize;
 use std::sync::Arc;
-use tokio::sync::RwLock;
 
 use crate::client::prelude::*;
-use crate::plugins::games::uo::opcodes::Opcode;
 
 fn message(msg_type: MsgType, text: String) -> HandlerOutput {
     HandlerOutput::Messages(vec![Message { msg_type, text }])
@@ -75,44 +70,5 @@ where
     match items.iter().position(|name| regex.is_match(name)) {
         Some(index) => choose(vec![index]),
         None => Ok(stop(format!("No {kind} matches the configured selection"))),
-    }
-}
-
-#[derive(Packet, BinRead, Serialize, FieldsMetadata)]
-#[br(big)]
-struct LoginResponse {
-    reason: u8,
-}
-
-struct LoginMessage;
-
-#[async_trait]
-impl PacketHandler for LoginMessage {
-    async fn handle(
-        &mut self,
-        packet: &mut Packet,
-        _: Arc<RwLock<CtxMap>>,
-    ) -> anyhow::Result<Vec<HandlerOutput>> {
-        let reason = LoginResponse::unpack(packet)?.reason;
-        let message_text = match (u8::try_from(&packet.metadata.opcode)?, reason) {
-            (Opcode::LOGIN_REJECT, 0x00) => "Invalid account",
-            (Opcode::LOGIN_REJECT, 0x01) => "Account in use",
-            (Opcode::LOGIN_REJECT, 0x02) => "Account blocked",
-            (Opcode::LOGIN_REJECT, 0x03) => "Invalid password",
-            (Opcode::LOGIN_REJECT, 0xFE) => "Account idle",
-            (Opcode::LOGIN_REJECT, 0xFF) => "Communication error",
-            (Opcode::POPUP_MESSAGE, 1) => "Character does not exist",
-            (Opcode::POPUP_MESSAGE, 2) => "Character already exists",
-            (Opcode::POPUP_MESSAGE, 5) => "Character already in the world",
-            (Opcode::POPUP_MESSAGE, 6) => "Login synchronization error",
-            (Opcode::POPUP_MESSAGE, 7) => {
-                return Ok(vec![message(MsgType::Info, "Idle warning".into())]);
-            }
-            _ => "Login rejected",
-        };
-        Ok(vec![
-            message(MsgType::Error, format!("{message_text} (0x{reason:02X})")),
-            HandlerOutput::Requests(vec![Request::Disconnect(reason.into())]),
-        ])
     }
 }

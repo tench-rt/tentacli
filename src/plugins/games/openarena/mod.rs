@@ -1,14 +1,11 @@
 //! OpenArena spectator over UDP.
 
 mod activity;
-mod command;
 pub mod config;
 mod connection;
 mod decode;
 mod delta;
-mod download;
 mod follow;
-mod gamestate;
 mod huffman;
 mod items;
 mod labels;
@@ -20,11 +17,9 @@ pub mod opcodes;
 mod player;
 mod pure;
 mod session;
-mod snapshot;
 #[cfg(test)]
 mod tests;
 mod triggers;
-mod voice;
 mod world;
 
 use async_trait::async_trait;

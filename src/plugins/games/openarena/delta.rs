@@ -9,31 +9,66 @@ use super::world::Fields;
 // a float, negative widths are sign-extended. Positions use Quake units.
 #[rustfmt::skip]
 const ENTITY: [(&str, i8); 51] = [
+    // msg.c, entityStateFields. trTime anchors the trajectory at trBase (x, y, z). The
+    // velocity components are trDelta, in units/second for linear motion.
     ("trajectory_time_ms", 32), ("x", 0), ("y", 0), ("velocity_x", 0), ("velocity_y", 0),
+    // Orientation uses degrees. Yaw turns in the map plane, pitch looks up/down and roll
+    // banks about the forward axis. These are angular trajectory base angles.
     ("z", 0), ("yaw", 0), ("velocity_z", 0), ("pitch", 0), ("event", 10), ("angles2_yaw", 0),
+    // entity_type selects how to interpret references and event_parameter. For an item pickup
+    // the parameter is an item index. Animation bit 7 restarts the same sequence.
     ("entity_type", 8), ("torso_animation", 8), ("event_parameter", 8), ("legs_animation", 8),
+    // The supporting entity can be a mover, the world (1022) or air (1023). trajectory
+    // selects how to advance from the base. flags uses the entity EF_* bits.
     ("ground_entity_id", 10), ("trajectory", 8), ("flags", 19), ("other_entity_id", 10),
+    // client_id is the owner slot for players and corpses. duration_ms belongs to position.
+    // The angles_* and angles2_* triples hold extra type-specific orientations.
     ("weapon", 8), ("client_id", 8), ("angles_yaw", 0), ("duration_ms", 32),
+    // origin_* is an additional point separate from trBase. solid packs a collision box or a
+    // brush-model marker (labels::solid).
     ("angular_trajectory", 8), ("origin_x", 0), ("origin_y", 0), ("origin_z", 0), ("solid", 24),
+    // Player powerups form a bit set. For portals this word encodes a camera reference. A
+    // nonzero loop_sound selects a continuous sample.
     ("powerups", 16), ("model_index", 8), ("other_entity_id_2", 10), ("loop_sound", 8),
+    // origin2_* can be the far endpoint of a beam. This vector arrives in Z, X, Y order. The
+    // meaning of generic and the model indices depends on entity_type.
     ("generic", 8), ("origin2_z", 0), ("origin2_x", 0), ("origin2_y", 0), ("model_index_2", 8),
     ("angles_pitch", 0), ("time_ms", 32), ("angular_time_ms", 32), ("angular_duration_ms", 32),
+    // Angular trDelta is ordered pitch, yaw, roll. For linear rotation the rates are degrees
+    // per second, measured from angular_time_ms.
     ("roll", 0), ("angular_velocity_x", 0), ("angular_velocity_y", 0), ("angular_velocity_z", 0),
     ("time_2_ms", 32), ("angles_roll", 0), ("angles2_pitch", 0), ("angles2_roll", 0),
+    // constant_light packs red, green, blue and intensity from low byte to high byte
+    // (q_shared.h). frame selects a model animation frame.
     ("constant_light", 32), ("frame", 16),
 ];
 
 #[rustfmt::skip]
 const PLAYER: [(&str, i8); 48] = [
+    // msg.c, playerStateFields. command_time_ms is the latest input time processed. Position
+    // uses map units, velocity units/second. bob_cycle tracks footstep and view bob phase.
     ("command_time_ms", 32), ("x", 0), ("y", 0), ("bob_cycle", 8), ("velocity_x", 0),
+    // View angles are in degrees. Weapon and movement timers count down in milliseconds. Legs
+    // and torso timers prevent lower-priority animations from interrupting.
     ("velocity_y", 0), ("yaw", 0), ("pitch", 0), ("weapon_time_ms", -16), ("z", 0),
     ("velocity_z", 0), ("legs_time_ms", 8), ("movement_time_ms", -16), ("event_sequence", 16),
+    // movement_direction is a movement sector relative to facing. event_sequence selects the
+    // fresh slots in the two-entry ring of events and matching parameters.
     ("torso_animation", 8), ("movement_direction", 4), ("event_0", 8), ("legs_animation", 8),
+    // movement_flags carries PMF_* state such as following another player. weapon_state
+    // describes the current action, while weapon is the selected weapon ID.
     ("event_1", 8), ("movement_flags", 16), ("ground_entity_id", 10), ("weapon_state", 4),
+    // Player EF_* flags are separate from PMF_*. external_event originates outside the
+    // predictable event ring. Add delta_* to command angles modulo 65536 per turn.
     ("flags", 16), ("external_event", 10), ("gravity", 16), ("speed", 16), ("delta_yaw", 16),
+    // view_height is the signed eye offset above the player origin. A new damage_event
+    // latches the hit direction and amount. Yaw and pitch here use one byte per turn.
     ("external_event_parameter", 8), ("view_height", -8), ("damage_event", 8), ("damage_yaw", 8),
+    // movement_type selects the physics mode, e.g. normal, spectator or dead.
     ("damage_pitch", 8), ("damage_count", 8), ("generic", 8), ("movement_type", 8),
     ("delta_pitch", 16), ("delta_roll", 16), ("torso_time_ms", 12), ("event_parameter_0", 8),
+    // client_id may point to a followed player. grapple_* is the world point to pull toward.
+    // jump_pad_entity_id identifies the pad that launched the player.
     ("event_parameter_1", 8), ("client_id", 8), ("weapon", 5), ("roll", 0), ("grapple_x", 0),
     ("grapple_y", 0), ("grapple_z", 0), ("jump_pad_entity_id", 10), ("loop_sound", 16),
 ];
@@ -63,6 +98,8 @@ fn value(d: &mut Decoder, width: i8, is_entity: bool) -> Result<(Value, usize)> 
 }
 
 fn fields(d: &mut Decoder, table: &[(&str, i8)], is_entity: bool) -> Result<Fields> {
+    // The count covers all entries through the last changed field. Each entry still has a
+    // separate present bit, so a clear bit inherits the base value.
     let count = d.input.byte()? as usize;
     ensure!(
         count <= table.len(),
@@ -118,6 +155,8 @@ fn fields(d: &mut Decoder, table: &[(&str, i8)], is_entity: bool) -> Result<Fiel
     Ok(changes)
 }
 
+// The first bit removes this entity from the base. For a surviving entity the next bit says
+// whether a changed-field list follows.
 pub fn entity(d: &mut Decoder) -> Result<Option<Fields>> {
     if d.input.flag()? {
         return Ok(None);
@@ -141,6 +180,8 @@ pub fn player(d: &mut Decoder, baseq3: bool) -> Result<Fields> {
             continue;
         }
         let data = d.field(group, |d| {
+            // A set bit replaces just that index. An absent ammo slot, for example, retains
+            // its last known count.
             let mask = d.input.bits(16)?;
             let mut items = Fields::new();
             for index in 0..16 {
