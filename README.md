@@ -4,14 +4,54 @@ Tentacli is a Rust framework for exploring game network protocols. It connects d
 
 ## Supported protocols
 
-| Game | Version / protocol | Transport | Connection |
-| --- | --- | --- | --- |
-| [**WoW WotLK**](src/plugins/games/wow/wotlk/PROTOCOL.md) | 3.3.5a (12340) | TCP | [Login → realm](src/plugins/games/wow/wotlk/connection.toml) |
-| [**UO Classic**](src/plugins/games/uo/PROTOCOL.md#connecting-to-a-shard) | 7.0.115.0 | TCP | [Unencrypted shard](src/plugins/games/uo/connection.toml) |
-| [**OpenArena**](src/plugins/games/openarena/PROTOCOL.md) | 71 / 68 (legacy) | UDP | [Spectator](src/plugins/games/openarena/connection.toml) |
-| [**Barony**](src/plugins/games/barony/README.md) | v5.0.2 | UDP | [Direct IP lobby](src/plugins/games/barony/connection.toml) |
-| [**Mindustry**](src/plugins/games/mindustry/) | v8 (160.9) | TCP + UDP | [One player slot](src/plugins/games/mindustry/connection.toml) |
-| [**Terraria**](src/plugins/games/terraria/) | PC 1.4.6.2 (329) | TCP | [One slot at spawn](src/plugins/games/terraria/connection.toml) |
+<table>
+  <thead>
+    <tr>
+      <th width="400" align="left">Game</th>
+      <th width="400" align="left">Version&nbsp;/&nbsp;protocol</th>
+      <th width="400" align="left">Transport</th>
+      <th width="400" align="left">Connection</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><a href="src/plugins/games/wow/wotlk/PROTOCOL.md"><strong>WoW&nbsp;WotLK</strong></a></td>
+      <td>3.3.5a&nbsp;(12340)</td>
+      <td>TCP</td>
+      <td><a href="src/plugins/games/wow/wotlk/connection.toml">Login&nbsp;→&nbsp;realm</a></td>
+    </tr>
+    <tr>
+      <td><a href="src/plugins/games/uo/PROTOCOL.md#connecting-to-a-shard"><strong>UO&nbsp;Classic</strong></a></td>
+      <td>7.0.115.0</td>
+      <td>TCP</td>
+      <td><a href="src/plugins/games/uo/connection.toml">Unencrypted&nbsp;shard</a></td>
+    </tr>
+    <tr>
+      <td><a href="src/plugins/games/openarena/PROTOCOL.md"><strong>OpenArena</strong></a></td>
+      <td>71&nbsp;/&nbsp;68&nbsp;(legacy)</td>
+      <td>UDP</td>
+      <td><a href="src/plugins/games/openarena/connection.toml">Spectator</a></td>
+    </tr>
+    <tr>
+      <td><a href="src/plugins/games/barony/README.md"><strong>Barony</strong></a></td>
+      <td>v5.0.2</td>
+      <td>UDP</td>
+      <td><a href="src/plugins/games/barony/connection.toml">Direct&nbsp;IP&nbsp;lobby</a></td>
+    </tr>
+    <tr>
+      <td><a href="src/plugins/games/mindustry/"><strong>Mindustry</strong></a></td>
+      <td>v8&nbsp;(160.9)</td>
+      <td>TCP&nbsp;+&nbsp;UDP</td>
+      <td><a href="src/plugins/games/mindustry/connection.toml">One&nbsp;player&nbsp;slot</a></td>
+    </tr>
+    <tr>
+      <td><a href="src/plugins/games/terraria/"><strong>Terraria</strong></a></td>
+      <td>PC&nbsp;1.4.6.2&nbsp;(329)</td>
+      <td>TCP</td>
+      <td><a href="src/plugins/games/terraria/connection.toml">One&nbsp;slot&nbsp;at&nbsp;spawn</a></td>
+    </tr>
+  </tbody>
+</table>
 
 ![Filtering packets by GUID and tracking an NPC in Tentacli's Object Viewer and Object Observer](https://github.com/user-attachments/assets/75445232-e7ce-4ebf-b109-a9a29fc2fffe)
 
