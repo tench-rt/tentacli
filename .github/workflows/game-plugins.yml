@@ -20,7 +20,8 @@ jobs:
           - cs16,tui,replay
           - mindustry,tui,replay
           - terraria,tui,replay
-          - wow-wotlk,uo,oa,barony,cs16,mindustry,terraria,tui
+          - windward,tui,replay
+          - wow-wotlk,uo,oa,barony,cs16,mindustry,terraria,windward,tui
 
     steps:
       - uses: actions/checkout@v6

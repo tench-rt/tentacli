@@ -41,6 +41,18 @@ use crate::plugins::games::openarena as game;
 use crate::plugins::games::terraria as game;
 #[cfg(feature = "uo")]
 use crate::plugins::games::uo::game;
+#[cfg(all(
+    feature = "windward",
+    not(any(
+        feature = "uo",
+        feature = "wow-wotlk",
+        feature = "oa",
+        feature = "barony",
+        feature = "mindustry",
+        feature = "terraria"
+    ))
+))]
+use crate::plugins::games::windward as game;
 #[cfg(all(not(feature = "uo"), feature = "wow-wotlk"))]
 use crate::plugins::games::wow::wotlk::realm as game;
 use crossterm::event::KeyModifiers;
@@ -67,6 +79,8 @@ mod mindustry;
 #[cfg(feature = "terraria")]
 mod terraria;
 mod time;
+#[cfg(feature = "windward")]
+mod windward;
 
 fn id_field() -> &'static str {
     if cfg!(feature = "uo") {
@@ -78,7 +92,8 @@ fn id_field() -> &'static str {
     } else if cfg!(any(
         feature = "mindustry",
         feature = "terraria",
-        feature = "cs16"
+        feature = "cs16",
+        feature = "windward"
     )) && !cfg!(feature = "barony")
     {
         "object_id"

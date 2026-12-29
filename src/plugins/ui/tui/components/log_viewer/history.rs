@@ -463,6 +463,7 @@ impl History {
             feature = "cs16",
             feature = "mindustry",
             feature = "terraria",
+            feature = "windward",
             feature = "wow-wotlk",
             feature = "uo",
             feature = "oa"
