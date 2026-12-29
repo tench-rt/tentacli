@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="dark">
+<meta name="referrer" content="no-referrer">
+<title>Tentacli · Barony walkthrough</title>
+<style>
+*{box-sizing:border-box}
+:root{--accent:#60e5d6;--ink:#dfebfa;--muted:#9fb6cf;--space:119px;--panel:#0c1623}
+body{margin:0;min-height:100vh;min-height:100dvh;background:#050910;color:var(--ink);font:14px/1.35 "Segoe UI",sans-serif;display:grid;place-items:center}
+main{width:min(100%,1920px,calc((100vh - var(--space))*1.77777));width:min(100%,1920px,calc((100dvh - var(--space))*1.77777));min-width:min(100vw,620px);background:var(--panel);box-shadow:0 12px 48px #0005}
+#stage{aspect-ratio:16/9;display:grid;place-items:center;background:#080e15;position:relative;cursor:pointer;isolation:isolate;container-type:inline-size}
+video,img{display:block;width:100%;height:100%;object-fit:contain;position:absolute;inset:0}
+#stage:fullscreen{width:100vw;height:100vh;background:#000;aspect-ratio:auto}
+[hidden]{display:none!important}
+#controls,.moving,nav{display:flex;align-items:center;gap:6px}
+#controls{height:52px;padding:6px 12px;border-top:1px solid #233246}
+.moving{flex:1;min-width:0}
+button,select{margin:0;background:#142437;color:var(--ink);border:1px solid transparent;border-radius:6px;font:600 14px/1.2 "Segoe UI",sans-serif;height:34px;padding:0 11px;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:7px;white-space:nowrap;transition:background .12s,border-color .12s,color .12s}
+button:hover,select:hover{background:#1d344c;color:white;border-color:#40617d}
+button:active{background:#243d56}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+button svg{width:18px;height:18px;fill:currentColor;flex-shrink:0}
+button.icon{width:36px;padding:0;flex-shrink:0}
+#play{background:var(--accent);color:#082024;width:43px}
+#play:hover{background:#a0fff0}
+#time,#step{color:var(--muted);font:13px/1.1 Consolas,monospace;font-variant-numeric:tabular-nums;white-space:nowrap}
+#time{margin-left:7px}#time b{font-weight:500;color:var(--ink)}
+#step{margin-right:6px}
+#scrub{flex:1;height:24px;min-width:34px;cursor:pointer;accent-color:var(--accent);margin:0 7px;background:transparent}
+select{font-weight:500;padding:0 6px}
+
+nav{border-top:1px solid #1b2b3d;display:grid;grid-template-columns:repeat(10,auto);padding:7px 12px 9px;gap:4px;overflow:auto;scrollbar-width:thin}
+nav button{background:transparent;font-size:14px;font-weight:500;padding:0 6px;height:47px;flex-direction:column;gap:3px;color:#b1c6dc}
+nav button[aria-current=true]{color:var(--accent);border-color:#295e60;background:#112e37}
+nav small{font:12px/1.1 Consolas,monospace;opacity:.67}
+#status{position:absolute;z-index:2;left:50%;bottom:6%;transform:translateX(-50%);background:#102336ef;color:white;border:1px solid #375575;border-radius:9px;padding:8px 18px;font-size:15px;pointer-events:none}
+@media(max-width:1300px),(max-height:835px){nav small{font-size:11px}nav button{font-size:13px;padding:0 5px}}
+@media(max-width:980px),(max-height:655px){:root{--space:155px}nav{grid-template-columns:repeat(5,auto)}nav button{height:40px}#step{display:none}#controls{padding-inline:7px}.caption{display:none}}
+@media(max-width:660px){nav{grid-template-columns:repeat(3,auto)}nav button{font-size:12px;padding:0 4px;height:40px}#time span{display:none}#time{margin-left:2px}#controls,.moving{gap:4px}#scrub{margin:0}button,select{font-size:12px;padding:0 5px}button.icon,#play{width:30px}}
+@media(max-height:520px) and (orientation:landscape){:root{--space:56px}main{min-width:0}nav{display:none}#time span{display:none}}
+</style>
+</head>
+<body>
+<main id="deck">
+  <div id="stage" title="Space to pause, ← and → to step, F for full screen.">
+    <video id="film" autoplay muted loop playsinline preload="auto" poster="viewer.png" src="tentacli-barony.mp4" aria-label="Tentacli walkthrough using a Barony replay"></video>
+
+    <output id="status" hidden></output>
+  </div>
+  <div id="controls">
+    <div id="transport" class="moving">
+      <button id="prev" class="icon" title="Previous step (←)" aria-label="Previous step"><svg viewBox="0 0 24 24"><path d="M5 5h2v14H5zm14 0L8 12l11 7z"/></svg></button>
+      <button id="play" class="icon" title="Play (Space)" aria-label="Play"><svg viewBox="0 0 24 24"><path id="playIcon" d="M6 4v16l14-8z"/></svg></button>
+      <button id="next" class="icon" title="Next step (→)" aria-label="Next step"><svg viewBox="0 0 24 24"><path d="M17 5h2v14h-2zM5 5l11 7-11 7z"/></svg></button>
+      <div id="time"><b id="elapsed">0:00</b><span> / <span id="duration"></span></span></div>
+      <input id="scrub" aria-label="Playback position" type="range" min="0" max="1" value="0" step="1">
+      <span id="step"></span>
+      <a id="direct" style="color:var(--accent)" href="tentacli-barony.mp4" hidden>Open MP4</a>
+      <select id="rate" title="Playback speed" aria-label="Playback speed">
+        <option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option>
+      </select>
+    </div>
+
+    <button id="full" title="Full screen (F)" aria-label="Full screen"><svg viewBox="0 0 24 24"><path d="M3 3h7v2H5v5H3zm11 0h7v7h-2V5h-5zM3 14h2v5h5v2H3zm16 0h2v7h-7v-2h5z"/></svg><span class="caption">Full screen</span></button>
+  </div>
+  <nav id="chapters" aria-label="Chapters"></nav>
+</main>
+<script src="chapters.js"></script>
+<script>
+(() => {
+  "use strict";
+  const {length:total, chapters, steps}=window.WALK;
+  const byId=id=>document.getElementById(id);
+  const film=byId('film'), bar=byId('scrub'), stage=byId('stage');
+  const pad=n=>String(n).padStart(2,'0');
+  const clock=ms=>Math.floor(ms/60000)+':'+pad(Math.floor(ms/1000)%60);
+  const clamp=(n,lo,hi)=>Math.min(hi,Math.max(lo,n));
+  const indexAt=ms=>Math.max(0,steps.findLastIndex(s=>s.at<=ms+1));
+  const now=()=>clamp(Math.round(film.currentTime*1000),0,total-1);
+  let current=-1, active=-1, dragging=false, resuming=false, messageId;
+  function notice(text){
+    clearTimeout(messageId);
+    byId('status').textContent=text;
+    byId('status').hidden=false;
+    messageId=setTimeout(()=>byId('status').hidden=true,1300);
+  }
+  function play(){
+    film.play().catch(err=>{
+      if(err.name==='NotAllowedError') notice('Press Space to start');
+      else if(err.name!=='AbortError') fallback();
+    });
+  }
+  function toggle(){
+
+    if(film.paused) play();
+    else {film.pause();if(document.fullscreenElement)notice('Paused  ·  ←  →  step through the demo')}
+  }
+  function playState(){
+    const paused=film.paused;
+    byId('playIcon').setAttribute('d',paused?'M6 4v16l14-8z':'M6 4h4v16H6zm8 0h4v16h-4z');
+    byId('play').title=paused?'Play (Space)':'Pause (Space)';
+    byId('play').setAttribute('aria-label',paused?'Play':'Pause');
+    update();
+  }
+  function update(){
+
+    const time=now(), n=indexAt(time);
+    if(!dragging) bar.value=String(time);
+    byId('elapsed').textContent=clock(time);
+    if(n===current)return;
+    current=n;
+    const section=chapters.findLastIndex(c=>c.pos<=n);
+    if(active!==section){
+      active=section;
+      buttons.forEach((b,i)=>b.setAttribute('aria-current',String(i===section)));
+    }
+    byId('step').textContent='Step '+(n+1)+' / '+steps.length;
+    bar.setAttribute('aria-valuetext',clock(time)+', '+chapters[active].label+', '+steps[n].title);
+  }
+  function seek(ms){
+    film.currentTime=clamp(ms,0,total-40)/1000;
+    update();
+  }
+  function step(inc){
+
+    film.pause();
+    const i=clamp(indexAt(now())+inc,0,steps.length-1);
+    seek(steps[i].at+steps[i].ms/2);
+  }
+  function chapter(c){
+
+    seek(c.t+10);play();
+  }
+  function fullscreen(){
+    if(!stage.requestFullscreen){notice('Full screen is unavailable');return}
+    if(document.fullscreenElement)document.exitFullscreen();
+    else stage.requestFullscreen().catch(()=>notice('Full screen is unavailable'));
+  }
+  function fallback(){
+    film.controls=true;
+    notice("Video unavailable. Open the MP4 below.");
+    byId("direct").hidden=false;
+  }
+  const buttons=chapters.map((c,i)=>{
+    const b=document.createElement('button');
+    const number=document.createElement('small');
+    number.textContent=clock(c.t);
+    b.append(number,c.label);b.title=clock(c.t)+'  ·  '+c.label;
+    b.addEventListener('click',()=>chapter(c));
+    byId('chapters').append(b);
+    return b;
+  });
+  const click=(id,fn)=>byId(id).addEventListener('click',fn);
+  click('play',toggle);
+  click('prev',()=>step(-1));
+  click('next',()=>step(1));
+
+  click('full',fullscreen);
+  click('stage',()=>{if(!film.controls)toggle()});
+  stage.addEventListener('dblclick',fullscreen);
+  bar.max=String(total-40);
+  byId('duration').textContent=clock(Math.ceil(total/1000)*1000);
+  bar.addEventListener('pointerdown',()=>{dragging=true;resuming=!film.paused;film.pause()});
+  bar.addEventListener('input',()=>seek(Number(bar.value)));
+  function done(){
+    if(!dragging)return;
+    dragging=false;
+    if(resuming)play();
+  }
+  window.addEventListener('pointerup',done);
+  window.addEventListener('pointercancel',done);
+  window.addEventListener('blur',done);
+  byId('rate').addEventListener('change',e=>{
+    film.playbackRate=Number(e.target.value);
+    e.target.blur();
+  });
+  document.addEventListener('keydown',event=>{
+    if(event.altKey||event.metaKey||event.ctrlKey||event.target===byId('rate'))return;
+    if(event.code==='Space'){if(!event.repeat)toggle()}
+    else if(event.code==='ArrowLeft')step(-1);
+    else if(event.code==='ArrowRight')step(1);
+    else if(event.code==='KeyF'){if(!event.repeat)fullscreen()}
+    else if(event.code==='Home')chapter(chapters[0]);
+    else if(event.code==='End')step(steps.length);
+    else return;
+    event.preventDefault();
+  });
+  for(const name of ['loadedmetadata','timeupdate','seeked','seeking'])film.addEventListener(name,update);
+  for(const name of ['play','pause'])film.addEventListener(name,playState);
+  film.addEventListener('error',fallback);
+  function frame(){
+    if(!film.paused&&indexAt(now())!==current)update();
+    requestAnimationFrame(frame);
+  }
+  playState();
+  if(film.error)fallback();
+  else play();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
