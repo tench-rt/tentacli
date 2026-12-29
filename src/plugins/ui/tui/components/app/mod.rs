@@ -1,6 +1,7 @@
 use async_event_emitter::AsyncEventEmitter;
 use crossterm::event::{
     DisableMouseCapture, EnableMouseCapture, Event, EventStream, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers,
 };
 use futures::{FutureExt, StreamExt};
 use ratatui::Frame;
@@ -46,12 +47,12 @@ use crate::plugins::ui::tui::components::modal::Modal;
 use crate::plugins::ui::tui::components::objects::Objects;
 use crate::plugins::ui::tui::components::settings::{Dialog, Tab};
 use crate::plugins::ui::tui::components::shortcuts::{
-    F1_HELP, HELP, OBJECTS, QUIT, SAVE, SETTINGS,
+    F1_HELP, FULLSCREEN, HELP, OBJECTS, PANELS, QUIT, SAVE, SETTINGS, shortcut,
 };
 use crate::plugins::ui::tui::events::traits::{
     EventHandler, EventSystem, EventsRuntime, WithEventSystem,
 };
-use crate::plugins::ui::tui::layout::{Values, center, split_horizontal};
+use crate::plugins::ui::tui::layout::{Panel, Panels, center};
 use crate::plugins::ui::tui::settings::{Settings, SettingsFile};
 use crate::plugins::ui::tui::theme::{APP_TITLE_FG, BLACK_BG, MUTED, panel_focus};
 use crate::plugins::ui::tui::traits::{Focusable, UIComponent};
@@ -71,6 +72,10 @@ pub struct App {
     help: Option<Help>,
     settings: SettingsFile,
     dialog: Option<Dialog>,
+    focus: Panel,
+    fullscreen: bool,
+    prefer_hex: bool,
+    panels: Panels,
     missed: u64,
     objects: Objects,
     log_viewer: LogViewer,
@@ -100,12 +105,25 @@ impl App {
         } else {
             Group::Log
         };
-        help.section(view, self.log_viewer.shortcuts(), false);
+        let show_hex = self.settings.saved.layout.show_hex;
+        help.section(view, self.log_viewer.shortcuts(show_hex), false);
         help.section(
             Group::Json,
-            self.json_navigator.shortcuts(),
-            self.json_navigator.holds_focus(),
+            self.json_navigator.shortcuts(show_hex),
+            self.focus == Panel::Details,
         );
+        if show_hex {
+            help.section(
+                Group::Hex,
+                [
+                    shortcut("↑↓", "Scroll one row"),
+                    shortcut("PgUp/Dn", "Scroll one page"),
+                    shortcut("Home/End", "First or last byte"),
+                    shortcut("←", "Return to details"),
+                ],
+                self.focus == Panel::Hex,
+            );
+        }
         if self.objects.available() {
             global.push(OBJECTS);
             self.objects.add_help(&mut help);
@@ -136,6 +154,23 @@ impl App {
             self.settings.saved = dialog.draft;
             self.settings.warning = None;
             self.preview_settings(false);
+            if !self.settings.saved.layout.show_hex {
+                self.prefer_hex = false;
+                if self.focus == Panel::Hex {
+                    self.focus_panel(Panel::Details);
+                }
+            }
+        }
+    }
+
+    fn focus_panel(&mut self, panel: Panel) {
+        self.focus = panel;
+        if panel != Panel::Log {
+            self.log_viewer.pause();
+            self.prefer_hex = panel == Panel::Hex;
+            if panel == Panel::Details && self.json_navigator.activity.is_none() {
+                self.json_navigator.on_focus();
+            }
         }
     }
 
@@ -179,41 +214,89 @@ impl App {
             self.filter().await?;
         } else if self.objects.holds_focus() {
             self.objects.emit_down(event).await?;
-        } else if matches!(event.code, KeyCode::Char('t' | 'T'))
-            && !self.json_navigator.holds_focus()
-        {
+        } else if event.code == KeyCode::F(3) {
+            self.fullscreen = !self.fullscreen;
+        } else if matches!(event.code, KeyCode::Tab | KeyCode::BackTab) {
+            let forward =
+                event.code == KeyCode::Tab && !event.modifiers.contains(KeyModifiers::SHIFT);
+            self.focus_panel(
+                self.focus
+                    .cycle(forward, self.settings.saved.layout.show_hex),
+            );
+        } else if matches!(event.code, KeyCode::Char('t' | 'T')) && self.focus == Panel::Log {
             self.time.open();
         } else if event.code == KeyCode::Esc
-            && !self.json_navigator.holds_focus()
+            && self.focus == Panel::Log
             && self.log_viewer.history.query.range.is_some()
         {
             let selected = self.log_viewer.set_range(None);
             self.show_selection(selected).await?;
         } else if matches!(event.code, KeyCode::Char('a' | 'A')) && self.log_viewer.can_toggle() {
+            self.focus = Panel::Log;
             let index = self.log_viewer.toggle();
             self.show_selection(index).await?;
         } else if event.code == KeyCode::Esc
-            && self.json_navigator.holds_focus()
+            && self.focus != Panel::Log
             && self.json_navigator.activity.is_some()
         {
+            self.focus = Panel::Log;
             self.json_navigator.emit_down(event).await?;
         } else if event.code == KeyCode::Esc && self.log_viewer.filter_target().is_some() {
             self.apply_filter(None).await?;
         } else if matches!(event.code, KeyCode::Char('o' | 'O')) {
             self.objects.on_focus();
-        } else if self.json_navigator.holds_focus() {
-            self.json_navigator.emit_down(event).await?;
-        } else if self.log_viewer.holds_focus() {
-            if event.code == KeyCode::Right {
-                self.json_navigator.on_focus();
-            } else if self.log_viewer.in_activity()
-                && matches!(event.code, KeyCode::PageUp | KeyCode::PageDown)
-            {
-                self.json_navigator.emit_down(event).await?;
+        } else {
+            self.panel_key(event).await?;
+        }
+        Ok(())
+    }
+
+    async fn panel_key(&mut self, event: KeyEvent) -> anyhow::Result<()> {
+        // Activity has shortcuts for paging the adjacent pane from the log.
+        // Never move a hidden viewport, including while another pane is expanded.
+        if self.focus != Panel::Hex
+            && self.log_viewer.in_activity()
+            && matches!(event.code, KeyCode::PageUp | KeyCode::PageDown)
+        {
+            let details = !self.json_navigator.holds_focus()
+                && (self.focus == Panel::Details || event.modifiers.contains(KeyModifiers::SHIFT));
+            if details && !self.panels.details.is_empty() {
+                self.log_viewer.pause();
+                self.json_navigator.scroll_details(event.code);
+            } else if !details && !self.panels.hex.is_empty() {
+                self.log_viewer.pause();
+                self.json_navigator.scroll_hex(event.code);
             }
-            if self.log_viewer.navigate(event.code) {
-                let index = self.log_viewer.selected();
-                self.show_selection(index).await?;
+            return Ok(());
+        }
+        match self.focus {
+            Panel::Hex => match event.code {
+                KeyCode::Left => self.focus_panel(Panel::Details),
+                KeyCode::Esc => self.focus = Panel::Log,
+                code => self.json_navigator.scroll_hex(code),
+            },
+            Panel::Details if !self.json_navigator.holds_focus() => match event.code {
+                KeyCode::Left => self.focus = Panel::Log,
+                KeyCode::Right => self.json_navigator.on_focus(),
+                _ => {}
+            },
+            Panel::Details => {
+                self.json_navigator.callback(event).await?;
+                if event.code == KeyCode::Left && !self.json_navigator.holds_focus() {
+                    self.focus = Panel::Log;
+                }
+            }
+            Panel::Log if event.code == KeyCode::Right => {
+                self.focus_panel(Panel::Details);
+                if self.json_navigator.activity.is_some() {
+                    self.json_navigator.on_focus();
+                }
+            }
+            Panel::Log => {
+                if self.log_viewer.navigate(event.code) {
+                    let index = self.log_viewer.selected();
+                    self.show_selection(index).await?;
+                }
             }
         }
         Ok(())
@@ -228,18 +311,20 @@ impl App {
             self.objects.close();
             (active != Some((target.0, target.1))).then_some(target)
         } else if self.log_viewer.in_activity()
-            && !self.json_navigator.holds_focus()
+            && self.focus == Panel::Log
             && let Some((label, id)) = self.log_viewer.history.group_subject()
             && let Some(source) = self.objects.source(label)
         {
             (active != Some((label, id))).then_some((label, id, source))
-        } else if let (Some(label), Some(id), Some(source)) = (
-            self.selected_label,
-            self.json_navigator.selected_id(),
-            self.json_navigator.source,
-        ) {
+        } else if self.focus != Panel::Log
+            && let (Some(label), Some(id), Some(source)) = (
+                self.selected_label,
+                self.json_navigator.selected_id(),
+                self.json_navigator.source,
+            )
+        {
             (active != Some((label, id))).then_some((label, id, source))
-        } else if active.is_some() && !self.json_navigator.holds_focus() {
+        } else if active.is_some() && self.focus == Panel::Log {
             None
         } else {
             return Ok(());
@@ -251,6 +336,7 @@ impl App {
         &mut self,
         target: Option<(ServerLabel, u64, ObjectSource)>,
     ) -> anyhow::Result<()> {
+        self.focus = Panel::Log;
         self.objects
             .follow_filter(target.map(|(label, id, _)| (label, id)))
             .await;
@@ -281,6 +367,10 @@ impl App {
             self.json_navigator
                 .callback(json_navigator::events::SetItem(selection.item))
                 .await?;
+            // The first packet can arrive after Tab has already focused an empty pane.
+            if self.focus == Panel::Details && self.json_navigator.activity.is_none() {
+                self.json_navigator.on_focus();
+            }
         }
         Ok(())
     }
@@ -552,29 +642,7 @@ impl App {
         settings.general.theme.apply(frame.buffer_mut(), rect);
     }
 
-    fn render_ui(&mut self, frame: &mut Frame, rect: Rect, settings: &Settings) {
-        frame.render_widget(Clear, rect);
-        frame.render_widget(Block::default().style(Style::default().bg(BLACK_BG)), rect);
-        // --------LOG OUTPUT------------------------------------------
-        // |                  |                   |                   |
-        // |                  |                   |                   |
-        // |                  |                   |                   |
-        // |                  |                   |                   |
-        // |                  |                   |                   |
-        // |------------STATS-|                   |                   |
-        // |                  |                   |                   |
-        // |                  |                   |                   |
-        // |                  |                   |                   |
-        // ------------------------------------------------------------
-
-        let [left_column, right_column] = split_horizontal(
-            rect.inner(Margin {
-                horizontal: 1,
-                vertical: 1,
-            }),
-            Values::Percentages([40, 60]),
-        );
-
+    fn render_footer(&mut self, frame: &mut Frame, rect: Rect) {
         let info = Line::from(vec![
             Span::raw(format!("{} v{}", self.app_name, env!("CARGO_PKG_VERSION")))
                 .fg(APP_TITLE_FG)
@@ -593,7 +661,40 @@ impl App {
         if editing || !HELP.append(&mut controls, hint_area.width) {
             F1_HELP.append(&mut controls, hint_area.width);
         }
-        SETTINGS.append(&mut controls, hint_area.width);
+        let short = hint_area.width < 52;
+        if !short {
+            SETTINGS.append(&mut controls, hint_area.width);
+        }
+        if !editing
+            && self.help.is_none()
+            && !self.modal.opened()
+            && !self.save.open
+            && !self.time.open
+        {
+            let objects = self.objects.holds_focus();
+            let expanded = if objects {
+                self.objects.fullscreen
+            } else {
+                self.fullscreen
+            };
+            if !objects || self.objects.group() != Group::Exclusions {
+                let expand = if expanded {
+                    shortcut("F3", "Restore")
+                } else {
+                    FULLSCREEN
+                };
+                let panels = if objects {
+                    shortcut("Tab", "View")
+                } else {
+                    PANELS
+                };
+                panels.append(&mut controls, hint_area.width);
+                expand.append(&mut controls, hint_area.width);
+            }
+        }
+        if short {
+            SETTINGS.append(&mut controls, hint_area.width);
+        }
         QUIT.hint_if(!editing && !self.save.open && self.help.is_none())
             .append(&mut controls, hint_area.width);
         let remaining = hint_area.width.saturating_sub(controls.width() as u16);
@@ -635,19 +736,43 @@ impl App {
         }
         frame.render_widget(block, rect);
         frame.render_widget(hints, hint_area);
+    }
+
+    fn render_ui(&mut self, frame: &mut Frame, rect: Rect, settings: &Settings) {
+        frame.render_widget(Clear, rect);
+        frame.render_widget(Block::default().style(Style::default().bg(BLACK_BG)), rect);
+        self.render_footer(frame, rect);
 
         let modal_layout = center(rect, Constraint::Percentage(70), Constraint::Percentage(70));
 
-        self.log_viewer.render(frame, left_column, settings);
-        self.json_navigator.render(frame, right_column, settings);
-        let focused = if self.json_navigator.holds_focus() {
-            JsonNavigator::layout(right_column)[0]
-        } else {
-            LogViewer::layout(left_column)[0]
+        let screen = Rect {
+            height: rect.height.saturating_sub(1),
+            ..rect
         };
-        panel_focus(frame, focused, settings.general);
-
-        let objects_layout = || {
+        let tab = self.dialog.as_ref().map(Dialog::tab);
+        let help = self
+            .help
+            .as_ref()
+            .filter(|_| tab.is_none())
+            .map(Help::group);
+        let preview = match (tab, help) {
+            (Some(Tab::Hex), _) | (_, Some(Group::Hex)) if settings.layout.show_hex => Panel::Hex,
+            (_, Some(Group::Json)) => Panel::Details,
+            (_, Some(Group::Log | Group::Activity)) => Panel::Log,
+            _ => self.focus,
+        };
+        let fullscreen = self.fullscreen && tab != Some(Tab::Layout);
+        let area = if fullscreen || rect.height < 10 {
+            screen
+        } else {
+            rect.inner(Margin {
+                horizontal: 1,
+                vertical: 1,
+            })
+        };
+        let objects_layout = if self.objects.fullscreen || rect.width < 50 || rect.height < 13 {
+            screen
+        } else {
             let width = rect.width.saturating_mul(88) / 100;
             center(
                 rect,
@@ -655,21 +780,48 @@ impl App {
                 Constraint::Percentage(80),
             )
         };
+        let show_objects = match (tab, help) {
+            (Some(Tab::Observer), _)
+            | (_, Some(Group::Viewer | Group::Observer | Group::Search | Group::Exclusions)) => {
+                true
+            }
+            (Some(Tab::General) | None, None) => self.objects.holds_focus(),
+            _ => false,
+        };
+        let panels = if show_objects && objects_layout == screen {
+            Panels::default()
+        } else {
+            Panels::new(area, settings.layout, preview, fullscreen, self.prefer_hex)
+        };
+        if tab.is_none() && help.is_none() {
+            self.panels = panels;
+        }
+        if !panels.log.is_empty() {
+            self.log_viewer.render(frame, panels.log, settings);
+        }
+        if !panels.stats.is_empty() {
+            self.log_viewer.render_stats(frame, panels.stats);
+        }
+        if !panels.details.is_empty() {
+            self.json_navigator.render(frame, panels.details, settings);
+        }
+        if !panels.hex.is_empty() {
+            self.json_navigator.render_hex(frame, panels.hex, settings);
+        }
+        panel_focus(frame, panels.area(self.focus), settings.general);
+
         if let Some(dialog) = &mut self.dialog {
             match dialog.tab() {
                 Tab::General => {
                     if self.objects.holds_focus() {
-                        self.objects.preview(
-                            frame,
-                            objects_layout(),
-                            self.objects.group(),
-                            settings,
-                        );
+                        self.objects
+                            .preview(frame, objects_layout, self.objects.group(), settings);
                     }
                 }
-                Tab::Hex => Group::Json.highlight(frame, JsonNavigator::layout(right_column)[1]),
+                Tab::Hex => Group::Hex.highlight(frame, panels.hex),
+                Tab::Layout => {}
                 Tab::Observer => {
-                    let area = objects_layout();
+                    let area = objects_layout;
                     self.objects.preview(frame, area, Group::Observer, settings);
                     Group::Observer.highlight(frame, area);
                 }
@@ -685,15 +837,16 @@ impl App {
             } else if self.save.open {
                 save::Save::area(rect)
             } else {
-                objects_layout()
+                objects_layout
             };
             let popup = Help::layout(rect, anchor);
             // Preview the selected view without sending keys or transferring focus.
             let target = match help.group() {
-                Group::Log | Group::Activity => Some(LogViewer::layout(left_column)[0]),
-                Group::Json => Some(JsonNavigator::layout(right_column)[0]),
+                Group::Log | Group::Activity => Some(panels.log),
+                Group::Json => Some(panels.details),
+                Group::Hex => Some(panels.hex),
                 Group::Viewer | Group::Observer | Group::Search | Group::Exclusions => {
-                    let area = objects_layout();
+                    let area = objects_layout;
                     self.objects.preview(frame, area, help.group(), settings);
                     Some(area)
                 }
@@ -722,7 +875,7 @@ impl App {
             return;
         }
         if self.objects.holds_focus() {
-            self.objects.render(frame, objects_layout(), settings);
+            self.objects.render(frame, objects_layout, settings);
         }
         // Server choices take precedence over browsing.
         if self.save.open {

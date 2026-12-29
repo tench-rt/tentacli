@@ -11,7 +11,7 @@ use crate::client::{
 use crate::plugins::ui::tui::theme::{HEADER_FG, MUTED, PIN_FG, activity_color};
 
 pub fn event_item(
-    time: &str,
+    time: Option<String>,
     direction: PacketType,
     event: &Activity,
     nested: bool,
@@ -28,10 +28,13 @@ pub fn event_item(
         ActivityTransition::Destroyed => "×",
         ActivityTransition::Other => " ",
     };
+    let compact = time.is_none();
     ListItem::new(Line::from(vec![
-        Span::raw(time.to_owned()).fg(MUTED),
+        Span::raw(time.unwrap_or_default()).fg(MUTED),
         arrow,
-        Span::raw(if nested {
+        Span::raw(if compact {
+            format!("{}{} ", if nested { "  " } else { symbol }, event.kind)
+        } else if nested {
             format!("      {:<10} ", event.kind)
         } else {
             format!("{symbol} {:<14} ", event.kind)
@@ -43,16 +46,21 @@ pub fn event_item(
 }
 
 pub fn summary(
-    time: String,
+    time: Option<String>,
     title: String,
     text: String,
     open: bool,
     subject: bool,
 ) -> ListItem<'static> {
-    let indent = if subject { "      " } else { "   " };
+    let indent = match (time.is_none(), subject) {
+        (true, false) => "",
+        (true, true) => "  ",
+        (false, true) => "      ",
+        (false, false) => "   ",
+    };
     let icon = if open { "▾" } else { "▸" };
     ListItem::new(Line::from(vec![
-        Span::raw(time).fg(MUTED),
+        Span::raw(time.unwrap_or_default()).fg(MUTED),
         Span::raw(format!("{indent}{icon} ")).fg(PIN_FG),
         Span::raw(format!("{title}  "))
             .fg(if subject {

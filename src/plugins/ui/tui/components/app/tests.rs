@@ -57,6 +57,7 @@ mod barony;
 #[cfg(any(feature = "wow-wotlk", feature = "uo"))]
 mod game_activity;
 mod help;
+mod layout;
 mod settings;
 
 #[cfg(feature = "mindustry")]
@@ -111,6 +112,12 @@ async fn input(app: &mut App, key: KeyCode) {
         .await
         .unwrap();
     flush(app).await;
+}
+
+async fn keys(app: &mut App, keys: &[KeyCode]) {
+    for &code in keys {
+        input(app, code).await;
+    }
 }
 
 async fn add(app: &mut App, label: ServerLabel, name: &str, data: Value) {

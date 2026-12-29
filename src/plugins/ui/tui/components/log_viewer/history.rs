@@ -105,13 +105,13 @@ impl Row {
         }
     }
 
-    fn packet_item(&self) -> ListItem<'static> {
-        let time = time(self.timestamp);
+    fn packet_item(&self, compact: bool) -> ListItem<'static> {
+        let time = (!compact).then(|| format!("[{}]", time(self.timestamp)));
         let text = match &self.item {
             OutputItem::Packet(p) => p.metadata.packet_name.clone(),
             OutputItem::Message(m) => m.text.clone(),
         };
-        LogViewer::make_item(self.kind(), text, format!("[{time}]"))
+        LogViewer::make_item(self.kind(), text, time)
     }
 
     fn visible<'a>(&'a self, query: &Query) -> impl Iterator<Item = (usize, &'a Activity)> {
@@ -300,7 +300,9 @@ impl Segment {
 
 struct Cursor {
     rank: Option<usize>,
+    // Resizes may clip this window. Commit the clipped position only on navigation.
     start: usize,
+    displayed_start: Option<usize>,
     auto: bool,
     preview: bool,
     first_on_load: bool,
@@ -312,6 +314,7 @@ impl Default for Cursor {
         Self {
             rank: None,
             start: 0,
+            displayed_start: None,
             auto: true,
             preview: false,
             first_on_load: false,
@@ -338,6 +341,7 @@ impl Cursor {
         self.count -= n;
         let shift = |rank: usize| rank - (rank.saturating_sub(at)).min(n);
         self.start = shift(self.start);
+        self.displayed_start = self.displayed_start.map(shift);
         let removed = self.rank.is_some_and(|rank| (at..at + n).contains(&rank));
         self.rank = self
             .rank
@@ -350,6 +354,7 @@ type Matches = Vec<(usize, Counts)>;
 
 struct Window {
     mode: usize,
+    compact: bool,
     start: usize,
     items: Vec<ListItem<'static>>,
 }
@@ -770,6 +775,7 @@ impl History {
                     let cursor = &mut self.cursors[mode];
                     cursor.rank = Some(rank + offset);
                     cursor.start = (rank + offset).saturating_sub(2);
+                    cursor.displayed_start = None;
                     cursor.auto = false;
                     cursor.first_on_load = false;
                     if mode == 1 {
@@ -783,6 +789,12 @@ impl History {
         Err("No visible entry at or after this time")
     }
 
+    pub fn pause(&mut self, mode: usize) {
+        let cursor = &mut self.cursors[mode];
+        cursor.auto = false;
+        cursor.first_on_load = false;
+    }
+
     pub fn navigate(&mut self, mode: usize, code: KeyCode, activity: &ActivityLog) -> bool {
         if mode == 1 {
             return self.navigate_tree(code, activity);
@@ -793,15 +805,15 @@ impl History {
         };
         cursor.auto = match code {
             KeyCode::Esc | KeyCode::End => true,
-            KeyCode::Home
-            | KeyCode::Up
-            | KeyCode::Down
-            | KeyCode::Right
-            | KeyCode::PageUp
-            | KeyCode::PageDown => false,
+            KeyCode::Home | KeyCode::Up | KeyCode::Down => false,
             _ => return false,
         };
         cursor.first_on_load = false;
+        if matches!(code, KeyCode::Up | KeyCode::Down)
+            && let Some(start) = cursor.displayed_start.take()
+        {
+            cursor.start = start;
+        }
         cursor.rank = Some(match code {
             KeyCode::Home => 0,
             KeyCode::End => cursor.count - 1,
@@ -816,10 +828,14 @@ impl History {
         &mut self,
         mode: usize,
         height: usize,
+        compact: bool,
         activity: &ActivityLog,
     ) -> (Vec<ListItem<'static>>, Option<usize>) {
+        if height == 0 {
+            return (Vec::new(), None);
+        }
         if mode == 1 {
-            return self.tree_window(height, activity);
+            return self.tree_window(height, compact, activity);
         }
         let cursor = &mut self.cursors[mode];
         let Some(rank) = cursor.rank else {
@@ -831,12 +847,16 @@ impl History {
             .min(rank)
             .max((rank + 1).saturating_sub(height));
         if !cursor.preview {
-            cursor.start = start;
+            cursor.displayed_start = Some(start);
+            if cursor.auto {
+                cursor.start = start;
+            }
         }
         // A sparse filter can span dozens of cold pages in one viewport.
         // Moving the selection inside it must not decompress every page again.
         if let Some(window) = &self.window
             && window.mode == mode
+            && window.compact == compact
             && window.start == start
             && window.items.len() == height.min(cursor.count - start)
         {
@@ -854,7 +874,7 @@ impl History {
                     page.entries(self.pages[index].first, &self.query, mode)
                         .skip(offset)
                         .take(height - items.len())
-                        .map(|(_, row, _)| row.packet_item()),
+                        .map(|(_, row, _)| row.packet_item(compact)),
                 );
                 offset = 0;
             }
@@ -862,6 +882,7 @@ impl History {
         }
         self.window = Some(Window {
             mode,
+            compact,
             start,
             items: items.clone(),
         });
@@ -936,6 +957,7 @@ impl History {
                 positions[i].or_else(|| totals[i].checked_sub(1))
             };
             cursor.start = 0;
+            cursor.displayed_start = None;
         }
         self.query = query.clone();
         if jobs.is_empty() {
@@ -1014,6 +1036,7 @@ impl History {
             if std::mem::take(&mut cursor.first_on_load) {
                 cursor.rank = (cursor.count > 0).then_some(0);
                 cursor.start = 0;
+                cursor.displayed_start = None;
                 moved |= mode == i;
             } else if cursor.rank.is_none() {
                 cursor.rank = cursor.count.checked_sub(1);

@@ -988,6 +988,9 @@ async fn values_taller_than_the_pane_can_be_read_before_moving_to_the_next_field
         "{second}"
     );
     assert_eq!(objects.field_scroll, 0);
+    draw(&mut objects, 30, 12);
+    draw(&mut objects, 185, 34);
+    assert_eq!(draw(&mut objects, 100, 13), second);
     let remaining = 16 - objects.page - 1;
     for _ in 0..remaining.div_ceil(objects.page) {
         key(&mut objects, KeyCode::PageDown).await;

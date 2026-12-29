@@ -180,7 +180,9 @@ pub(super) struct Tree {
     level: Level,
     reopen: Option<Reopen>,
     line: usize,
+    displayed_line: Option<usize>,
     height: usize,
+    compact: bool,
     // Keep indexes and rendered rows for the viewport only. An archived run
     // can span many pages, but we retain no packet data here.
     runs: BTreeMap<usize, Run>,
@@ -394,6 +396,7 @@ impl History {
     pub(super) fn reveal(&mut self, rank: usize, activity: &ActivityLog) {
         self.tree.reopen = Some(Reopen::Event);
         self.tree.line = 2;
+        self.tree.displayed_line = None;
         self.tree.clear_items();
         self.reopen(rank, activity);
     }
@@ -436,6 +439,13 @@ impl History {
             level: self.tree.level,
         };
         let follow = matches!(code, KeyCode::End | KeyCode::Esc);
+        if matches!(
+            code,
+            KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Enter
+        ) && let Some(line) = self.tree.displayed_line.take()
+        {
+            self.tree.line = line;
+        }
         let next = match code {
             KeyCode::End | KeyCode::Esc | KeyCode::Home => {
                 self.tree = Tree::default();
@@ -469,11 +479,6 @@ impl History {
                 }
                 next
             }
-            KeyCode::Right | KeyCode::PageUp | KeyCode::PageDown => {
-                self.cursors[1].auto = false;
-                self.cursors[1].first_on_load = false;
-                return false;
-            }
             _ => return false,
         };
         let Some(next) = next else {
@@ -495,7 +500,7 @@ impl History {
             .entries(self.pages[index].first, &self.query, 1)
             .nth(offset)?;
         let event = event?;
-        let timestamp = time(row.timestamp);
+        let timestamp = (!self.tree.compact).then(|| time(row.timestamp));
         if let Some(group) = &event.group {
             let run = self.run(node.rank, activity)?;
             match node.level {
@@ -544,7 +549,7 @@ impl History {
         };
         let named = self.named(key.packet, event);
         Some(activity::event_item(
-            &timestamp,
+            timestamp,
             packet.metadata.packet_type,
             named.as_ref().unwrap_or(event),
             matches!(node.level, Level::Event(..)),
@@ -563,12 +568,17 @@ impl History {
     pub(super) fn tree_window(
         &mut self,
         height: usize,
+        compact: bool,
         activity: &ActivityLog,
     ) -> (Vec<ListItem<'static>>, Option<usize>) {
         let Some(rank) = self.cursors[1].rank.filter(|_| height > 0) else {
             return (Vec::new(), None);
         };
         let preview = self.cursors[1].preview;
+        if self.tree.compact != compact {
+            self.tree.clear_items();
+            self.tree.compact = compact;
+        }
         if !preview {
             self.tree.height = height;
         }
@@ -600,7 +610,10 @@ impl History {
             }
         }
         if !preview {
-            self.tree.line = before;
+            self.tree.displayed_line = Some(before);
+            if self.cursors[1].auto {
+                self.tree.line = before;
+            }
         }
         let mut previous = std::mem::take(&mut self.tree.items);
         let mut items = Vec::with_capacity(nodes.len());

@@ -18,6 +18,7 @@ impl Tab {
             Self::General => ("General", Group::Global.color()),
             Self::Hex => ("HEX", Group::Json.color()),
             Self::Observer => ("Object Observer", Group::Observer.color()),
+            Self::Layout => ("Layout", Group::Log.color()),
         }
     }
 }
@@ -103,7 +104,8 @@ impl Dialog {
         // selected option, tabs, buttons and explanation have space.
         let tabs = u16::from(body.height >= 2);
         let buttons = u16::from(body.height >= 3 || self.focus != Focus::Options);
-        let rows = (body.height - tabs - buttons).min(3);
+        let options = self.tab().options();
+        let rows = (body.height - tabs - buttons).min(options.len().max(3) as u16);
         let spare = body.height - tabs - rows - buttons;
         let explanation = spare.min(2);
         let lines = (spare - explanation).min(2);
@@ -125,7 +127,6 @@ impl Dialog {
             y += 1;
         }
         y += u16::from(space >= 2);
-        let options = self.tab().options();
         let start = self
             .row
             .saturating_sub(rows as usize / 2)
@@ -207,7 +208,7 @@ impl Dialog {
             (44.., _) => 18,
             (28.., Tab::General) => 17,
             (22.., Tab::Observer) => 11,
-            (22.., Tab::Hex) => 9,
+            (22.., Tab::Hex | Tab::Layout) => 9,
             (19.., _) => 8,
             _ => value.len() as u16,
         }
