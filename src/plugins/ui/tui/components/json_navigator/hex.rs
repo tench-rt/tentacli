@@ -48,16 +48,30 @@ fn byte_mask(ranges: &mut &[Range<usize>], bit: usize) -> u8 {
     mask
 }
 
+#[derive(Default)]
+pub struct Highlights<'a> {
+    pub selection: &'a [Range<usize>],
+    pub filters: &'a [Range<usize>],
+    pub event: &'a [Range<usize>],
+    pub in_match: bool,
+    pub markers: bool,
+}
+
 pub fn lines(
     packet: &Packet,
     columns: usize,
     rows: Range<usize>,
-    mut selection: &[Range<usize>],
-    mut matches: &[Range<usize>],
-    in_match: bool,
+    highlights: Highlights<'_>,
 ) -> Vec<Line<'static>> {
+    let Highlights {
+        mut selection,
+        mut filters,
+        mut event,
+        in_match,
+        markers,
+    } = highlights;
     let on_match = in_match
-        && matches!(selection, [field] if matches.iter().any(|r| r.start <= field.start && field.end <= r.end));
+        && matches!(selection, [field] if filters.iter().chain(event).any(|r| r.start <= field.start && field.end <= r.end));
     let selected = if in_match {
         focus_style()
     } else {
@@ -66,8 +80,12 @@ pub fn lines(
             .bg(HEX_HIGHLIGHT_BG)
             .bold()
     };
+    // Keep underline exclusively for partial nibbles. Text attributes remain
+    // distinct even in terminals where the accent colors look identical.
+    let event_style = match_style().italic();
+    let filter_style = match_style().not_bold().italic();
     let normal = Style::new().fg(Color::LightCyan);
-    let mut lines = Vec::with_capacity(rows.len());
+    let mut lines = Vec::with_capacity(rows.len() * (1 + usize::from(markers)));
     // Keep absolute packet offsets, but only format rows on screen.
     for (line_idx, chunk) in packet
         .content
@@ -83,10 +101,31 @@ pub fn lines(
             Style::new().fg(Color::Gray).bold(),
         )];
         let mut previous = (0, 0);
+        let mut labels = if markers {
+            " ".repeat(spans[0].width() - 1)
+        } else {
+            String::new()
+        };
         for (i, byte) in chunk.iter().enumerate() {
             let bit = (start + i) * 8;
             let active = byte_mask(&mut selection, bit);
-            let mut hit = byte_mask(&mut matches, bit);
+            let source = byte_mask(&mut event, bit);
+            let filter = byte_mask(&mut filters, bit);
+            // Center one or two reasons under the digits. All three reasons
+            // also use the preceding space, without shifting the next byte.
+            if markers {
+                labels.push_str(match (source != 0, filter != 0, active != 0) {
+                    (true, true, true) => "EFS",
+                    (true, true, false) => " EF",
+                    (true, false, true) => " ES",
+                    (false, true, true) => " FS",
+                    (true, false, false) => " E ",
+                    (false, true, false) => " F ",
+                    (false, false, true) => " S ",
+                    (false, false, false) => "   ",
+                });
+            }
+            let mut hit = source | filter;
             if on_match {
                 hit &= !active;
             }
@@ -116,7 +155,14 @@ pub fn lines(
                 let (style, bits) = if focus != 0 && focus & matched == 0 {
                     (selected, focus)
                 } else if matched != 0 {
-                    (match_style(), matched)
+                    (
+                        if source & mask != 0 {
+                            event_style
+                        } else {
+                            filter_style
+                        },
+                        matched,
+                    )
                 } else {
                     return normal;
                 };
@@ -136,6 +182,9 @@ pub fn lines(
             }
         }
         lines.push(Line::from(spans));
+        if markers {
+            lines.push(Line::from(labels).fg(PIN_FG).bold());
+        }
     }
     lines
 }
@@ -288,6 +337,68 @@ mod tests {
     use crate::client::MetadataValue;
 
     #[test]
+    fn settings_hex_markers_keep_every_reason_in_packed_and_overlapping_bytes() {
+        let mut packet = Packet::default();
+        packet.set_body(vec![0x11, 0x22, 0xab, 0xcd, 0xef, 0x42, 0x34, 0x56]);
+        let selection = [32..40, 42..45];
+        let filters = [24..32, 40..43];
+        let event = [16..24, 44..48];
+        let view = lines(
+            &packet,
+            4,
+            0..2,
+            Highlights {
+                selection: &selection,
+                filters: &filters,
+                event: &event,
+                markers: true,
+                in_match: false,
+            },
+        );
+        assert_eq!(view[0].to_string(), "0000: 11 22 ab cd");
+        assert_eq!(
+            view[1].to_string(),
+            ["     ", "   ", "   ", " E ", " F "].concat()
+        );
+        assert_eq!(view[2].to_string(), "0004: ef 42 34 56");
+        assert_eq!(
+            view[3].to_string(),
+            ["     ", " S ", "EFS", "   ", "   "].concat()
+        );
+        let style = |line: usize, byte: &str| {
+            let span = view[line]
+                .spans
+                .iter()
+                .find(|span| span.content == byte)
+                .unwrap();
+            span.style.add_modifier
+        };
+        assert_ne!(style(0, "ab"), style(0, "cd"));
+        assert_ne!(style(0, "ab"), style(2, "ef"));
+        assert_ne!(style(0, "cd"), style(2, "ef"));
+    }
+
+    #[test]
+    fn settings_hex_marker_rows_follow_wide_packet_offsets() {
+        let mut packet = Packet::default();
+        packet.set_body(vec![0x42; 0x10001]);
+        let start = 0x10000 * 8;
+        let field = start..start + 8;
+        let view = lines(
+            &packet,
+            16,
+            0x1000..0x1001,
+            Highlights {
+                selection: std::slice::from_ref(&field),
+                markers: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(view[0].to_string(), "10000: 42");
+        assert_eq!(view[1].to_string(), "       S ");
+    }
+
+    #[test]
     fn extracted_fields_exclude_adjacent_bits_at_every_alignment() {
         let body = [0x04, 0x60, 0x2f, 0x5a, 0x55, 0xd3, 0x88, 0x73, 0x91];
         assert_eq!(extracted(&body, &(2..12), false).as_deref(), Some(" 01 00"));
@@ -330,7 +441,15 @@ mod tests {
                 extracted(&packet.content.body, &bits, true).as_deref(),
                 Some(hex)
             );
-            let rendered = lines(&packet, 16, 0..1, std::slice::from_ref(&bits), &[], false);
+            let rendered = lines(
+                &packet,
+                16,
+                0..1,
+                Highlights {
+                    selection: std::slice::from_ref(&bits),
+                    ..Default::default()
+                },
+            );
             let selected: String = rendered[0]
                 .spans
                 .iter()

@@ -1,8 +1,10 @@
 use ratatui::Frame;
 use ratatui::layout::Rect;
 
+use super::settings::Settings;
+
 pub trait UIComponent {
-    fn render(&mut self, frame: &mut Frame, rect: Rect);
+    fn render(&mut self, frame: &mut Frame, rect: Rect, settings: &Settings);
 }
 
 pub trait Paginator {

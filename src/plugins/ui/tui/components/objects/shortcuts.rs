@@ -9,7 +9,7 @@ impl Objects {
         !self.sources.is_empty()
     }
 
-    pub(super) fn group(&self) -> Group {
+    pub fn group(&self) -> Group {
         if self.show_excluded {
             Group::Exclusions
         } else if self.observing {

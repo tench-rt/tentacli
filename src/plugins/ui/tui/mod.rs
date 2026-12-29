@@ -8,6 +8,7 @@ use tokio_util::sync::CancellationToken;
 mod components;
 mod events;
 mod layout;
+mod settings;
 mod theme;
 mod traits;
 

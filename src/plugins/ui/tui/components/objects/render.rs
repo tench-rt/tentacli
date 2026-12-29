@@ -12,15 +12,21 @@ use super::{Objects, Pane};
 use crate::plugins::ui::tui::components::help::Group;
 use crate::plugins::ui::tui::components::shortcuts::hints;
 use crate::plugins::ui::tui::layout::{Values, split_horizontal, split_vertical};
+use crate::plugins::ui::tui::settings::{Settings, Theme};
 use crate::plugins::ui::tui::theme::{
     ALT_ROW_BG, DIVIDER, EXCLUDED_FG, FOCUS_BG, HEADER_BG, HEADER_FG, MATCH_BG, MUTED, PANEL_BG,
     PIN_FG, ROW_BG, SELECTED_BG, activity_color, excluded_style, match_style, object_style,
 };
 use crate::plugins::ui::tui::traits::UIComponent;
 
-fn tab(label: &'static str, active: bool) -> Span<'static> {
+fn tab(label: &'static str, active: bool, markers: bool) -> Span<'static> {
     if active {
-        Span::raw(label).fg(PANEL_BG).bg(FOCUS_BG).bold()
+        let text = if markers {
+            Span::raw(format!("❯{}", label.trim_start()))
+        } else {
+            Span::raw(label)
+        };
+        text.fg(PANEL_BG).bg(FOCUS_BG).bold()
     } else {
         Span::raw(label).fg(HEADER_FG).bg(HEADER_BG)
     }
@@ -55,9 +61,33 @@ fn scrollbar(frame: &mut Frame, area: Rect, start: usize, total: usize) {
     }
 }
 
-fn heat(age: Duration) -> Color {
-    let t = (age.as_secs_f32() / 3.0).min(1.0);
-    Color::Rgb(255, (126.0 + 129.0 * t) as u8, (52.0 + 203.0 * t) as u8)
+fn highlight(age: Duration, settings: &Settings) -> Option<Style> {
+    let options = settings.object_observer;
+    let duration = Duration::from_millis(options.highlight_duration_ms.into());
+    if age >= duration {
+        return None;
+    }
+    let t = if options.highlight_animation {
+        age.as_secs_f32() / duration.as_secs_f32()
+    } else {
+        0.0
+    };
+    let style = match settings.general.theme {
+        Theme::Default => Style::new().fg(Color::Rgb(
+            255,
+            (184.0 + 71.0 * t) as u8,
+            (75.0 + 180.0 * t) as u8,
+        )),
+        // Reduce emphasis in steps on limited palettes. The underline lasts
+        // for the full duration, even when the value is on the selected row.
+        Theme::HighContrast => Style::new()
+            .fg(if t < 0.5 { Color::Yellow } else { Color::White })
+            .bg(Color::Black)
+            .underlined(),
+        Theme::Monochrome if t < 0.5 => Style::new().underlined().reversed(),
+        Theme::Monochrome => Style::new().underlined(),
+    };
+    Some(style.bold())
 }
 
 fn position(point: [f32; 3]) -> String {
@@ -73,15 +103,15 @@ fn position(point: [f32; 3]) -> String {
 }
 
 impl UIComponent for Objects {
-    fn render(&mut self, frame: &mut Frame, rect: Rect) {
+    fn render(&mut self, frame: &mut Frame, rect: Rect, settings: &Settings) {
         if self.opened {
-            self.render_group(frame, rect, self.group());
+            self.render_group(frame, rect, self.group(), settings);
         }
     }
 }
 
 impl Objects {
-    pub fn preview(&mut self, frame: &mut Frame, rect: Rect, group: Group) {
+    pub fn preview(&mut self, frame: &mut Frame, rect: Rect, group: Group, settings: &Settings) {
         if matches!(group, Group::Viewer | Group::Search) {
             self.refresh_if_due();
         }
@@ -99,7 +129,7 @@ impl Objects {
             self.field_scroll,
         );
         let history = self.pins.get(self.current).map(|p| p.history_scroll);
-        self.render_group(frame, rect, group);
+        self.render_group(frame, rect, group, settings);
         (
             self.fields_area,
             self.history_area,
@@ -113,7 +143,7 @@ impl Objects {
         }
     }
 
-    fn render_group(&mut self, frame: &mut Frame, rect: Rect, group: Group) {
+    fn render_group(&mut self, frame: &mut Frame, rect: Rect, group: Group, settings: &Settings) {
         self.fields_area = Rect::default();
         self.history_area = Rect::default();
         frame.render_widget(Clear, rect);
@@ -139,13 +169,13 @@ impl Objects {
             }),
             Values::Lengths([1, 1 + gap, body_height, 1 + gap]),
         );
-        self.render_tabs(frame, tabs, group);
+        self.render_tabs(frame, tabs, group, settings.general.additional_markers);
         let footer = Rect::new(footer.x, footer.y + gap, footer.width, 1);
         let keys = if group == Group::Exclusions {
             self.render_excluded(frame, summary, body);
             hints(self.excluded_shortcuts(), footer.width)
         } else if group == Group::Observer {
-            self.render_observer(frame, summary, body);
+            self.render_observer(frame, summary, body, settings);
             hints(self.observer_shortcuts(), footer.width)
         } else {
             self.render_viewer(frame, summary, body, group == Group::Search);
@@ -157,7 +187,8 @@ impl Objects {
         };
         frame.render_widget(keys, footer);
     }
-    fn render_tabs(&self, frame: &mut Frame, area: Rect, group: Group) {
+
+    fn render_tabs(&self, frame: &mut Frame, area: Rect, group: Group, markers: bool) {
         let short = area.width < 55;
         let excluded = group == Group::Exclusions;
         let count = self.exclusions.len();
@@ -166,10 +197,12 @@ impl Objects {
         } else {
             Style::new().fg(MUTED).bg(ROW_BG).bold()
         };
+        let excluded_tab = tab(" Excluded ", excluded, markers);
         let tabs = Line::from(vec![
             tab(
                 if short { " Viewer " } else { " Object Viewer " },
                 matches!(group, Group::Viewer | Group::Search),
+                markers,
             ),
             Span::raw(" "),
             tab(
@@ -179,6 +212,7 @@ impl Objects {
                     " Object Observer "
                 },
                 group == Group::Observer,
+                markers,
             ),
             Span::raw(format!(" {} ", self.pins.len()))
                 .fg(PANEL_BG)
@@ -187,9 +221,9 @@ impl Objects {
             Span::raw(" "),
             Span::styled(" E ", badge),
             if count > 0 {
-                Span::styled(" Excluded ", excluded_style(excluded))
+                excluded_tab.style(excluded_style(excluded))
             } else {
-                tab(" Excluded ", excluded)
+                excluded_tab
             },
             Span::styled(format!(" {count} "), badge),
         ]);
@@ -473,7 +507,13 @@ impl Objects {
         );
     }
 
-    fn render_observer(&mut self, frame: &mut Frame, summary: Rect, body: Rect) {
+    fn render_observer(
+        &mut self,
+        frame: &mut Frame,
+        summary: Rect,
+        body: Rect,
+        settings: &Settings,
+    ) {
         let pin_count = self.pins.len();
         let Some(pin) = self.pins.get_mut(self.current) else {
             frame.render_widget(
@@ -629,31 +669,48 @@ impl Objects {
                 .skip(self.field_rows.visible.start)
                 .take(self.field_rows.visible.len())
                 .map(|(i, field)| {
-                    let color = field
+                    let change = field
                         .changed
                         .filter(|_| pin.visible)
-                        .map_or(Color::White, |t| heat(t.elapsed()));
-                    let row = Row::new([field_cell(&field.path, width, 0).fg(MUTED)])
-                        .height(self.field_rows.height(i))
-                        .bg(if fields_active && i == self.field_scroll {
-                            SELECTED_BG
-                        } else {
-                            stripe(i)
-                        });
-                    (row, Paragraph::new(field.value.as_str()).fg(color).bold())
+                        .and_then(|t| highlight(t.elapsed(), settings));
+                    // Use the existing gap so toggling markers never reflows a field.
+                    let marker = if change.is_some() && settings.object_observer.change_markers {
+                        "*"
+                    } else {
+                        ""
+                    };
+                    let row = Row::new([
+                        field_cell(&field.path, width, 0).fg(MUTED),
+                        Cell::from(marker).fg(MATCH_BG).bold(),
+                    ])
+                    .height(self.field_rows.height(i))
+                    .bg(if fields_active && i == self.field_scroll {
+                        SELECTED_BG
+                    } else {
+                        stripe(i)
+                    });
+                    let style = change.unwrap_or_else(|| Style::new().fg(Color::White).bold());
+                    (row, Paragraph::new(field.value.as_str()).style(style))
                 })
                 .unzip();
             frame.render_widget(
                 Table::new(
                     rows,
-                    [Constraint::Length(width as u16), Constraint::Fill(1)],
+                    [
+                        Constraint::Length(width as u16),
+                        Constraint::Length(1),
+                        Constraint::Fill(1),
+                    ],
                 )
-                .header(header(vec!["Field", "Value"]))
-                .column_spacing(3),
+                .header(header(vec!["Field", "", "Value"]))
+                .column_spacing(1),
                 area,
             );
             self.field_rows
                 .render_values(frame, area, value_width, values);
+            if fields_active && settings.general.additional_markers {
+                self.field_rows.mark(frame, area, self.field_scroll);
+            }
         }
         if self.history_area.width > 0 {
             self.history_rows.layout(pin.history_scroll, self.page);
@@ -751,6 +808,9 @@ impl Objects {
             );
             self.history_rows
                 .render_values(frame, area, change_width, values);
+            if !fields_active && settings.general.additional_markers {
+                self.history_rows.mark(frame, area, pin.history_scroll);
+            }
         }
     }
 }

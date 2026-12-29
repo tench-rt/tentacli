@@ -11,6 +11,7 @@ use super::shortcuts::{Shortcut, hints, shortcut};
 use crate::plugins::ui::tui::layout::center;
 use crate::plugins::ui::tui::theme::{
     BLACK_BG, DIVIDER, EXCLUDED_FG, FOCUS_BG, HEADER_FG, MATCH_BG, MUTED, PANEL_BG, PIN_FG, ROW_BG,
+    mark_border,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -60,7 +61,7 @@ impl Group {
         }
     }
 
-    fn highlight(self, frame: &mut Frame, area: Rect) {
+    pub(super) fn highlight(self, frame: &mut Frame, area: Rect) {
         if area.is_empty() {
             return;
         }
@@ -80,28 +81,7 @@ impl Group {
             }
         }
 
-        // Keep panel titles and shortcut labels intact on the existing border.
-        let mut mark = |x, y| {
-            let cell = &mut buffer[(x, y)];
-            let symbol = match cell.symbol() {
-                "╭" | "┌" => "┏",
-                "╮" | "┐" => "┓",
-                "╰" | "└" => "┗",
-                "╯" | "┘" => "┛",
-                "─" => "━",
-                "│" => "┃",
-                _ => return,
-            };
-            cell.set_symbol(symbol).set_fg(self.color());
-        };
-        for x in area.left()..area.right() {
-            mark(x, area.top());
-            mark(x, area.bottom() - 1);
-        }
-        for y in area.top()..area.bottom() {
-            mark(area.left(), y);
-            mark(area.right() - 1, y);
-        }
+        mark_border(frame, area, self.color(), true);
     }
 }
 
@@ -386,11 +366,7 @@ impl Help {
         } else {
             " Help "
         };
-        let mut block = Block::bordered()
-            .border_set(border::ROUNDED)
-            .border_style(Style::new().fg(DIVIDER))
-            .title(Line::from(title).fg(HEADER_FG).bold())
-            .title_bottom(controls);
+        let mut block = dialog_frame(title, controls);
         if width >= 32 {
             block = block.title(
                 Line::from(format!(" {} / {} ", self.active + 1, self.sections.len()))
@@ -400,4 +376,12 @@ impl Help {
         }
         frame.render_widget(block, area);
     }
+}
+
+pub(super) fn dialog_frame(title: &'static str, controls: Line<'static>) -> Block<'static> {
+    Block::bordered()
+        .border_set(border::ROUNDED)
+        .border_style(Style::new().fg(DIVIDER))
+        .title(Line::from(title).fg(HEADER_FG).bold())
+        .title_bottom(controls)
 }

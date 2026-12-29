@@ -1,5 +1,90 @@
 use crate::client::ActivityTransition;
+use ratatui::Frame;
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
 use ratatui::style::{Color, Style, Stylize};
+
+use super::settings::{General, Theme};
+
+impl Theme {
+    // Apply the palette at the frame boundary. Cached history rows and packet
+    // details can then be previewed and reverted without rebuilding their data.
+    pub fn apply(self, buffer: &mut Buffer, area: Rect) {
+        if self == Self::Default {
+            return;
+        }
+        let mono = self == Self::Monochrome;
+        for pos in area.positions() {
+            let cell = &mut buffer[pos];
+            let accent = match cell.bg {
+                SELECTED_BG | LIST_HIGHLIGHT_BG => Some(Color::Yellow),
+                FOCUS_BG | JSON_HIGHLIGHT_BG => Some(Color::LightCyan),
+                MATCH_BG => Some(Color::LightYellow),
+                EXCLUDED_FG => Some(Color::LightRed),
+                PIN_FG => Some(Color::LightGreen),
+                HEADER_FG | Color::LightYellow | Color::White => Some(Color::White),
+                // Selected object types and dialog tabs reverse their own accent.
+                _ if cell.fg == PANEL_BG => Some(Color::White),
+                _ => None,
+            };
+            if let Some(bg) = accent {
+                cell.fg = Color::Black;
+                cell.bg = if mono { Color::White } else { bg };
+            } else {
+                cell.fg = match cell.fg {
+                    _ if mono => Color::White,
+                    PIN_FG | Color::LightGreen => Color::LightGreen,
+                    EXCLUDED_FG | Color::LightRed | Color::Red => Color::LightRed,
+                    TITLE_FG | MATCH_BG | Color::Yellow => Color::LightYellow,
+                    FOCUS_BG | Color::LightCyan => Color::LightCyan,
+                    _ => Color::White,
+                };
+                cell.bg = Color::Black;
+            }
+        }
+    }
+}
+
+pub fn panel_focus(frame: &mut Frame, area: Rect, general: General) {
+    if area.is_empty() {
+        return;
+    }
+    mark_border(
+        frame,
+        area,
+        FOCUS_BG,
+        general.additional_markers || general.theme != Theme::Default,
+    );
+}
+
+// Preserve titles and shortcut labels already drawn on the border.
+pub fn mark_border(frame: &mut Frame, area: Rect, accent: Color, thick: bool) {
+    let buffer = frame.buffer_mut();
+    let mut mark = |x, y| {
+        let cell = &mut buffer[(x, y)];
+        let symbol = match cell.symbol() {
+            "╭" | "┌" | "┏" => "┏",
+            "╮" | "┐" | "┓" => "┓",
+            "╰" | "└" | "┗" => "┗",
+            "╯" | "┘" | "┛" => "┛",
+            "─" | "━" => "━",
+            "│" | "┃" => "┃",
+            _ => return,
+        };
+        cell.set_fg(accent);
+        if thick {
+            cell.set_symbol(symbol);
+        }
+    };
+    for x in area.left()..area.right() {
+        mark(x, area.top());
+        mark(x, area.bottom() - 1);
+    }
+    for y in area.top()..area.bottom() {
+        mark(area.left(), y);
+        mark(area.right() - 1, y);
+    }
+}
 
 pub fn activity_color(transition: ActivityTransition) -> Color {
     match transition {

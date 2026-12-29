@@ -302,6 +302,7 @@ struct Cursor {
     rank: Option<usize>,
     start: usize,
     auto: bool,
+    preview: bool,
     first_on_load: bool,
     count: usize,
 }
@@ -312,6 +313,7 @@ impl Default for Cursor {
             rank: None,
             start: 0,
             auto: true,
+            preview: false,
             first_on_load: false,
             count: 0,
         }
@@ -325,7 +327,7 @@ impl Cursor {
         }
         let first = self.count;
         self.count += n;
-        if self.rank.is_none() || self.auto {
+        if self.rank.is_none() || (self.auto && !self.preview) {
             self.rank = Some(if self.auto { self.count - 1 } else { first });
             return true;
         }
@@ -379,6 +381,12 @@ pub struct History {
 }
 
 impl History {
+    // Keep consuming and evicting records while Settings owns the keyboard.
+    // A held cursor still moves with the retained window if its row expires.
+    pub fn preview(&mut self, mode: usize, active: bool) {
+        self.cursors[mode].preview = active;
+    }
+
     pub fn reset_session(&mut self, label: ServerLabel) {
         self.pending.retain(|(source, _), _| *source != label);
         self.sessions.entry(label).or_default().insert(self.next);
@@ -816,12 +824,14 @@ impl History {
         let Some(rank) = cursor.rank else {
             return (Vec::new(), None);
         };
-        cursor.start = cursor
+        let start = cursor
             .start
             .min(cursor.count.saturating_sub(height))
             .min(rank)
             .max((rank + 1).saturating_sub(height));
-        let start = cursor.start;
+        if !cursor.preview {
+            cursor.start = start;
+        }
         // A sparse filter can span dozens of cold pages in one viewport.
         // Moving the selection inside it must not decompress every page again.
         if let Some(window) = &self.window

@@ -81,6 +81,16 @@ impl ObserverRows {
         (self.offsets[i + 1] - self.offsets[i]).min(self.page) as u16
     }
 
+    pub(super) fn mark(&self, frame: &mut Frame, area: Rect, cursor: usize) {
+        if self.visible.contains(&cursor) {
+            let row = self.offsets[cursor] - self.offsets[self.visible.start];
+            frame.render_widget(
+                Span::raw("❯"),
+                Rect::new(area.x - 1, area.y + 1 + row as u16, 1, 1),
+            );
+        }
+    }
+
     // Table cells clip long lines. Use the same paragraph wrapping here and
     // in value_height so the value, row background and mouse hit area agree.
     pub(super) fn render_values(

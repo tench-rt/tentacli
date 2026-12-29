@@ -48,6 +48,13 @@ pub struct Details {
 }
 
 impl Details {
+    pub fn preview(&self) -> Self {
+        Self {
+            start: self.start,
+            page: None,
+        }
+    }
+
     pub fn scroll(&mut self, down: bool) {
         let Some(page) = &self.page else { return };
         let height = usize::from(page.area.height);

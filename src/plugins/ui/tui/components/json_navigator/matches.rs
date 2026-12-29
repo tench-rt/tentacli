@@ -9,7 +9,7 @@ use crate::client::{ObjectSource, Packet};
 pub struct Matches {
     pub fields: Vec<Range<usize>>,
     pub records: Vec<Range<usize>>,
-    pub bits: Vec<Range<usize>>,
+    pub filter_bits: Vec<Range<usize>>,
     pub event_bits: Option<Range<usize>>,
     pub first_line: Option<usize>,
 }
@@ -35,12 +35,11 @@ impl Matches {
             let range = span.offset..span.offset + span.size;
             let alias = path.ends_with("_hex");
             let focused = activity == Some(path.as_str());
-            if !focused
-                && !filter.is_some_and(|(source, id)| {
-                    (alias || Some(&json[range.clone()]) == decimal.as_deref())
-                        && source.selected_id(&cursor.origin, path) == Some(id)
-                })
-            {
+            let matched = filter.is_some_and(|(source, id)| {
+                (alias || Some(&json[range.clone()]) == decimal.as_deref())
+                    && source.selected_id(&cursor.origin, path) == Some(id)
+            });
+            if !focused && !matched {
                 continue;
             }
 
@@ -71,14 +70,18 @@ impl Matches {
                 if focused {
                     matches.event_bits = Some(bits.clone());
                 }
-                matches.bits.push(bits);
+                if matched {
+                    matches.filter_bits.push(bits);
+                }
             }
         }
         matches.fields.sort_unstable_by_key(|r| r.start);
         matches.records.sort_unstable_by_key(|r| r.start);
         matches.records.dedup();
-        matches.bits.sort_unstable_by_key(|r| (r.start, r.end));
-        matches.bits.dedup();
+        matches
+            .filter_bits
+            .sort_unstable_by_key(|r| (r.start, r.end));
+        matches.filter_bits.dedup();
         if matches.first_line.is_none()
             && let Some(first) = matches.fields.first()
         {
