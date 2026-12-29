@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use crate::client::prelude::*;
 use crate::plugins::games::terraria::catalog;
 use crate::plugins::games::terraria::fields::Fields;
+use crate::plugins::games::terraria::objects::{Key, World};
 
 #[derive(BinRead, Serialize, FieldsMetadata)]
 #[br(little)]
@@ -15,6 +16,94 @@ struct DisplayedItem {
     item_type: i16,
     prefix: u8,
     stack: i16,
+}
+
+// TEHatRack and TEDisplayDoll serialize occupied slots only. Keep the
+// indices stable across snapshots and the individual updates in 121/124.
+#[derive(Clone, Copy)]
+pub(super) enum Display {
+    HatRack,
+    Mannequin,
+}
+
+impl Display {
+    fn slot_count(self) -> usize {
+        match self {
+            Self::HatRack => 4,
+            Self::Mannequin => 19,
+        }
+    }
+
+    // ReadExtraData walks gear, dyes and misc in that order. On PC 329
+    // bits 1 and 2 of the extension hold the mount and its dye. Bit 0
+    // is the held item, stored after both nine-slot arrays.
+    fn flag(self, slot: usize) -> (&'static str, u8) {
+        match self {
+            Self::HatRack => ("hat_mask", 1 << slot),
+            Self::Mannequin => match slot {
+                0..=7 => ("gear_mask", 1 << slot),
+                8 => ("extra", 2),
+                9..=16 => ("dye_mask", 1 << (slot - 9)),
+                17 => ("extra", 4),
+                _ => ("extra", 1),
+            },
+        }
+    }
+
+    pub(super) fn card<'a>(
+        self,
+        world: &'a mut World,
+        entity: i32,
+        row: &mut Value,
+    ) -> &'a mut Value {
+        let key = Key::Entity(entity);
+        let id = world.id(key);
+        let (kind, label) = match self {
+            Self::HatRack => (5, "Hat rack"),
+            Self::Mannequin => (3, "Mannequin"),
+        };
+        if world.get(key).is_none() {
+            row["name"] = format!("{label} · entity {entity}").into();
+            row["change"] = "appeared".into();
+        }
+        world.reference(key, row);
+        world.objects.entry(id).or_insert_with(|| {
+            json!({
+                "object_id": id, "kind": row["kind"], "name": row["name"],
+                "entity_id": entity, "entity_type": kind, "items": vec![Value::Null; self.slot_count()]
+            })
+        })
+    }
+
+    pub(super) fn set_slot(
+        self,
+        world: &mut World,
+        entity: i32,
+        row: &mut Value,
+        slot: usize,
+        item_type: i16,
+    ) {
+        let card = self.card(world, entity, row);
+        let (field, bit) = self.flag(slot);
+        let mask = card[field].as_u64().unwrap_or_default() as u8;
+        let Some(item) = card["items"].get_mut(slot) else {
+            return;
+        };
+        if item_type == 0 || row["stack"] == 0 {
+            if let Some(name) = item.get("item_name") {
+                row["previous_item"] = name.clone();
+            }
+            *item = Value::Null;
+            card[field] = (mask & !bit).into();
+        } else {
+            row["item_name"] = catalog::item(item_type).into();
+            *item = json!({
+                "item_type": item_type, "item_name": row["item_name"],
+                "stack": row["stack"], "prefix": row["prefix"]
+            });
+            card[field] = (mask | bit).into();
+        }
+    }
 }
 
 // TileEntitiesManager.RegisterAll fixes these IDs. Message 86 supplies
@@ -50,6 +139,7 @@ pub(crate) fn read_entity(
     );
     let mut row = json!({"entity_id":id, "entity_type":kind, "tile_x":x, "tile_y":y,
         "name":format!("{} at ({x}, {y})",labels[kind as usize])});
+    let mut display = None;
     let count = match kind {
         0 => {
             row["dummy_npc"] = fields.field::<i16>(&format!("{prefix}dummy_npc"))?.into();
@@ -62,8 +152,7 @@ pub(crate) fn read_entity(
             0
         }
         3 => {
-            // The extension holds the misc slot and the ninth equipment
-            // and dye slots. The three arrays appear in equipment, dye, misc order.
+            display = Some(Display::Mannequin);
             let gear = fields.field::<u8>(&format!("{prefix}gear_mask"))?;
             let dyes = fields.field::<u8>(&format!("{prefix}dye_mask"))?;
             let pose = fields.field::<u8>(&format!("{prefix}pose"))?;
@@ -72,12 +161,13 @@ pub(crate) fn read_entity(
             row["dye_mask"] = dyes.into();
             row["pose"] = pose.into();
             row["extra"] = extra.into();
-            gear.count_ones() + dyes.count_ones() + (extra & 7).count_ones()
+            Display::Mannequin.slot_count()
         }
         5 => {
             let mask = fields.field::<u8>(&format!("{prefix}hat_mask"))?;
             row["hat_mask"] = mask.into();
-            (mask & 15).count_ones()
+            display = Some(Display::HatRack);
+            Display::HatRack.slot_count()
         }
         9 | 10 => {
             let ty = fields.field::<i16>(&format!("{prefix}item_type"))?;
@@ -89,6 +179,13 @@ pub(crate) fn read_entity(
     };
     let mut items = Vec::new();
     for index in 0..count {
+        if let Some(display) = display {
+            let (field, bit) = display.flag(index);
+            if row[field].as_u64().unwrap_or_default() & u64::from(bit) == 0 {
+                items.push(Value::Null);
+                continue;
+            }
+        }
         let item: DisplayedItem = fields.record(&format!("{prefix}items/{index}/"))?;
         let mut value = serde_json::to_value(&item)?;
         if item.item_type != 0 {

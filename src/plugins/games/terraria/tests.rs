@@ -406,16 +406,17 @@ async fn terraria_inventory_empty_slots_and_dropped_items_have_separate_lifetime
     Ok(())
 }
 
-#[tokio::test]
-async fn terraria_section_requires_valid_runs_and_complete_furniture() -> anyhow::Result<()> {
+fn tile_section(data: &[u8]) -> anyhow::Result<Vec<u8>> {
     use flate2::{Compression, write::DeflateEncoder};
     use std::io::Write;
-    fn section(data: &[u8]) -> anyhow::Result<Vec<u8>> {
-        let mut deflate = DeflateEncoder::new(Vec::new(), Compression::fast());
-        deflate.write_all(data)?;
-        Ok(frame(Opcode::TILE_SECTION, &deflate.finish()?))
-    }
 
+    let mut deflate = DeflateEncoder::new(Vec::new(), Compression::fast());
+    deflate.write_all(data)?;
+    Ok(frame(Opcode::TILE_SECTION, &deflate.finish()?))
+}
+
+#[tokio::test]
+async fn terraria_section_requires_valid_runs_and_complete_furniture() -> anyhow::Result<()> {
     let ctx = SharedContext::default();
     let mut body = vec![0; 8]; // Origin
     body.extend([2, 0, 1, 0]); // 2 × 1
@@ -427,15 +428,15 @@ async fn terraria_section_requires_valid_runs_and_complete_furniture() -> anyhow
     body.extend(0u16.to_le_bytes()); // Tile entity count
     let mut bad = body.clone();
     bad[18] = 2; // The repeat count does not include the first tile.
-    assert!(process(&ctx, section(&bad)?).await.is_err());
+    assert!(process(&ctx, tile_section(&bad)?).await.is_err());
     assert!(
-        process(&ctx, section(&body[..body.len() - 1])?)
+        process(&ctx, tile_section(&body[..body.len() - 1])?)
             .await
             .is_err()
     );
     let source = Processors.object_source().unwrap();
     assert!((source.list)(&*ctx.read().await).is_empty());
-    let packet = process(&ctx, section(&body)?).await?;
+    let packet = process(&ctx, tile_section(&body)?).await?;
     assert_eq!(packet.content.body, body);
     assert_eq!(packet.field_bits("signs/0/text"), Some(232..272));
     assert_eq!(row(&packet)["tile_data"]["blocks"], 2);
@@ -491,6 +492,102 @@ fn terraria_config_uses_utf16_name_limit_and_excludes_private_packets() -> anyho
         packet.set_opcode(PacketOpcode::U8(code));
         assert!(!(profile.allowed)(&packet));
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn terraria_display_hat_rack_keeps_sparse_slots_from_a_section() -> anyhow::Result<()> {
+    let ctx = SharedContext::default();
+    let inspect = Processors.object_source().unwrap().inspect;
+    let mut section = vec![0; 8]; // Origin
+    section.extend([1, 0, 1, 0, 0]); // One empty tile
+    section.extend([0, 0, 0, 0, 1, 0]); // No chests or signs, one tile entity
+    section.extend([5, 6, 0, 0, 0, 0, 0, 0, 0]); // Hat rack 6 at (0, 0)
+    section.push(0b0110); // Right hat and left dye, in that order
+    for ty in [89i16, 1007] {
+        // Copper helmet, red dye
+        section.extend(ty.to_le_bytes());
+        section.extend([0, 1, 0]); // Prefix, stack
+    }
+    let packet = process(&ctx, tile_section(&section)?).await?;
+    let id = row(&packet)["entities"][0]["object_id"].as_u64().unwrap();
+    let change = |slot, ty: u8| {
+        // Player 7 edits entity 6. Here the stack precedes the prefix.
+        frame(
+            Opcode::HAT_RACK_ITEM,
+            &[7, 6, 0, 0, 0, slot, ty, 0, u8::from(ty != 0), 0, 0],
+        )
+    };
+    let update = process(&ctx, change(1, 90)).await?;
+    assert_eq!(row(&update)["object_id"], id);
+    let card = inspect(&*ctx.read().await, id).unwrap();
+    assert_eq!(card["items"][1]["item_type"], 90);
+    assert_eq!(card["items"][2]["item_name"], "Red Dye");
+    assert_eq!(
+        packet.field_bits("entities/0/items/1/item_type"),
+        Some(232..248)
+    );
+    assert!(packet.field_bits("entities/0/items/0/item_type").is_none());
+    assert_eq!(update.field_bits("item_type"), Some(48..64));
+    assert_eq!(activity::collect(&update).events[0].path, "item_type");
+    process(&ctx, change(0, 91)).await?;
+    let removed = process(&ctx, change(1, 0)).await?;
+    assert_eq!(row(&removed)["previous_item"], "Iron Helmet");
+    let card = inspect(&*ctx.read().await, id).unwrap();
+    assert_eq!(card["hat_mask"], 0b0101);
+    assert_eq!(card["items"][0]["item_type"], 91);
+    assert!(card["items"][1].is_null());
+    assert_eq!(card["items"][2]["item_name"], "Red Dye");
+    assert!(card.get("item_name").is_none() && card.get("item_type").is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn terraria_display_mannequin_separates_equipment_dyes_misc_and_pose() -> anyhow::Result<()> {
+    let ctx = SharedContext::default();
+    let inspect = Processors.object_source().unwrap().inspect;
+    let mut doll = vec![9, 0, 0, 0, 1, 3, 10, 0, 20, 0]; // Mannequin 9 at (10, 20)
+    doll.extend([1, 0, 2, 0b111]); // Head, ninth gear and dye, misc, pose 2
+    // Copper helmet, Slimy Saddle, red dye and a wooden sword.
+    for ty in [89i16, 2430, 1007, 24] {
+        doll.extend(ty.to_le_bytes());
+        doll.extend([0, 1, 0]); // Prefix, stack
+    }
+    let initial = process(&ctx, frame(Opcode::TILE_ENTITY_SHARING, &doll)).await?;
+    let id = row(&initial)["object_id"].as_u64().unwrap();
+    let change = |slot, command, ty: i16| {
+        let mut body = vec![7, 9, 0, 0, 0, slot, command];
+        body.extend(ty.to_le_bytes());
+        body.extend([u8::from(ty != 0), 0, 0]);
+        frame(Opcode::DISPLAY_DOLL_ITEM, &body)
+    };
+    process(&ctx, change(8, 0, 0)).await?; // Remove ninth gear
+    process(&ctx, change(0, 1, 1015)).await?; // Blue dye for headgear
+    process(&ctx, change(0, 3, 0)).await?; // Remove misc
+    let card = inspect(&*ctx.read().await, id).unwrap();
+    assert_eq!(card["pose"], 2);
+    assert_eq!(card["gear_mask"], 1);
+    assert_eq!(card["dye_mask"], 1);
+    assert_eq!(card["extra"], 4);
+    assert_eq!(card["items"][0]["item_type"], 89);
+    assert!(card["items"][8].is_null() && card["items"][18].is_null());
+    assert_eq!(card["items"][9]["item_name"], "Blue Dye");
+    assert_eq!(card["items"][17]["item_name"], "Red Dye");
+    let pose = frame(Opcode::DISPLAY_DOLL_ITEM, &[7, 9, 0, 0, 0, 0, 2, 4]);
+    process(&ctx, pose).await?;
+    let posed = inspect(&*ctx.read().await, id).unwrap();
+    assert_eq!(posed["pose"], 4);
+    assert_eq!(posed["items"], card["items"]);
+    assert!(posed.get("item_name").is_none());
+    // An out-of-range gear slot must not alias the first dye.
+    process(&ctx, change(9, 0, 0)).await?;
+    assert_eq!(inspect(&*ctx.read().await, id).unwrap(), posed);
+    // A fresh snapshot replaces slot state without displacing the pin.
+    process(&ctx, frame(Opcode::TILE_ENTITY_SHARING, &doll)).await?;
+    assert_eq!(
+        inspect(&*ctx.read().await, id).unwrap()["items"],
+        row(&initial)["items"]
+    );
     Ok(())
 }
 

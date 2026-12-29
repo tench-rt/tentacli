@@ -2,9 +2,9 @@ use async_trait::async_trait;
 use binrw::BinRead;
 use serde::Serialize;
 
+use super::types::Display;
 use crate::client::SharedContext;
 use crate::client::prelude::*;
-use crate::plugins::games::terraria::catalog;
 use crate::plugins::games::terraria::objects::{self, Key};
 
 #[derive(Packet, BinRead, Serialize, FieldsMetadata)]
@@ -31,10 +31,17 @@ impl PacketHandler for Handler {
         let incoming = Incoming::unpack(packet)?;
         objects::record(packet, context, |world, row| {
             world.participant(Key::Player(incoming.player_slot), row);
-            if incoming.item_type != 0 {
-                row["item_name"] = catalog::item(incoming.item_type).into();
+            if incoming.slot < 4 {
+                Display::HatRack.set_slot(
+                    world,
+                    incoming.entity_id,
+                    row,
+                    usize::from(incoming.slot),
+                    incoming.item_type,
+                );
+            } else {
+                world.reference(Key::Entity(incoming.entity_id), row);
             }
-            world.update(Key::Entity(incoming.entity_id), row);
         })
         .await
     }

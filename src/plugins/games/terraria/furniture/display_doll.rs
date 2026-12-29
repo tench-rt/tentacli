@@ -2,9 +2,9 @@ use async_trait::async_trait;
 use binrw::BinRead;
 use serde::Serialize;
 
+use super::types::Display;
 use crate::client::SharedContext;
 use crate::client::prelude::*;
-use crate::plugins::games::terraria::catalog;
 use crate::plugins::games::terraria::objects::{self, Key};
 
 #[derive(Packet, BinRead, Serialize, FieldsMetadata)]
@@ -37,10 +37,24 @@ impl PacketHandler for Handler {
         let incoming = Incoming::unpack(packet)?;
         objects::record(packet, context, |world, row| {
             world.participant(Key::Player(incoming.player_slot), row);
-            if let Some(ty) = incoming.item_type.filter(|n| *n != 0) {
-                row["item_name"] = catalog::item(ty).into();
+            let display = Display::Mannequin;
+            let entity = incoming.entity_id;
+            if let Some(pose) = incoming.pose {
+                display.card(world, entity, row)["pose"] = pose.into();
+                return;
             }
-            world.update(Key::Entity(incoming.entity_id), row);
+            // ReadData indexes each collection separately. Keep the same
+            // ordering as the two nine-slot arrays and misc in ReadExtraData.
+            let slot = usize::from(incoming.slot);
+            let index = match incoming.command {
+                0 if slot < 9 => slot,
+                1 if slot < 9 => 9 + slot,
+                3 if slot == 0 => 18,
+                _ => return world.reference(Key::Entity(entity), row),
+            };
+            if let Some(ty) = incoming.item_type {
+                display.set_slot(world, entity, row, index, ty);
+            }
         })
         .await
     }
