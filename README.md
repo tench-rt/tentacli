@@ -33,7 +33,7 @@ Tentacli is a Rust framework for exploring game network protocols. It connects d
       <td><a href="src/plugins/games/openarena/connection.toml">Spectator</a></td>
     </tr>
     <tr>
-      <td><a href="src/plugins/games/cs16/"><strong>Counter-Strike&nbsp;1.6</strong></a></td>
+      <td><a href="src/plugins/games/cs16/"><strong>CS&nbsp;1.6</strong></a></td>
       <td>GoldSrc&nbsp;48</td>
       <td>UDP</td>
       <td><a href="src/plugins/games/cs16/connection.toml">HLTV observer or stationary player</a></td>
@@ -65,7 +65,9 @@ Tentacli is a Rust framework for exploring game network protocols. It connects d
   </tbody>
 </table>
 
-![Filtering packets by GUID and tracking an NPC in Tentacli's Object Viewer and Object Observer](https://github.com/user-attachments/assets/75445232-e7ce-4ebf-b109-a9a29fc2fffe)
+![Tracking a skeleton’s health in Barony and tracing the last hit to its packet in JSON and HEX](https://raw.githubusercontent.com/tench-rt/tentacli/gh-pages/tentacli-barony.gif)
+
+[Watch the full Barony walkthrough (3:33)](https://tench-rt.github.io/tentacli/)
 
 The [terminal UI](src/plugins/ui/tui) shown above is optional. You can build your own UI as a plugin or embed Tentacli in your application without a UI.
 
