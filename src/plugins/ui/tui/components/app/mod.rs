@@ -4,11 +4,11 @@ use crossterm::event::{
 };
 use futures::{FutureExt, StreamExt};
 use ratatui::Frame;
-use ratatui::layout::{Alignment, Constraint, Margin, Rect};
+use ratatui::layout::{Constraint, Margin, Rect};
 use ratatui::prelude::{Color, Line, Modifier, Span};
 use ratatui::style::{Style, Stylize};
 use ratatui::symbols::border;
-use ratatui::widgets::{Block, Clear, Paragraph};
+use ratatui::widgets::{Block, Clear};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -43,12 +43,16 @@ use crate::plugins::ui::tui::components::json_navigator::{self, JsonNavigator};
 use crate::plugins::ui::tui::components::log_viewer::LogViewer;
 use crate::plugins::ui::tui::components::modal::Modal;
 use crate::plugins::ui::tui::components::objects::Objects;
-use crate::plugins::ui::tui::components::shortcuts::{F1_HELP, HELP, OBJECTS, QUIT, SAVE};
+use crate::plugins::ui::tui::components::settings::{Dialog, Tab};
+use crate::plugins::ui::tui::components::shortcuts::{
+    F1_HELP, HELP, OBJECTS, QUIT, SAVE, SETTINGS,
+};
 use crate::plugins::ui::tui::events::traits::{
     EventHandler, EventSystem, EventsRuntime, WithEventSystem,
 };
 use crate::plugins::ui::tui::layout::{Values, center, split_horizontal};
-use crate::plugins::ui::tui::theme::{APP_TITLE_FG, BLACK_BG};
+use crate::plugins::ui::tui::settings::{Settings, SettingsFile};
+use crate::plugins::ui::tui::theme::{APP_TITLE_FG, BLACK_BG, MUTED, panel_focus};
 use crate::plugins::ui::tui::traits::{Focusable, UIComponent};
 
 #[derive(Default)]
@@ -64,6 +68,8 @@ pub struct App {
     save: save::Save,
     time: time::TimeDialog,
     help: Option<Help>,
+    settings: SettingsFile,
+    dialog: Option<Dialog>,
     missed: u64,
     objects: Objects,
     log_viewer: LogViewer,
@@ -87,7 +93,7 @@ impl App {
 
     fn keyboard_help(&mut self) -> Help {
         let mut help = Help::default();
-        let mut global = vec![HELP, QUIT];
+        let mut global = vec![HELP, SETTINGS, QUIT];
         let view = if self.log_viewer.in_activity() {
             Group::Activity
         } else {
@@ -115,7 +121,34 @@ impl App {
         help
     }
 
+    fn preview_settings(&mut self, active: bool) {
+        let mode = usize::from(self.log_viewer.in_activity());
+        self.log_viewer.history.preview(mode, active);
+        self.json_navigator.preview(active);
+        self.dialog = active.then(|| Dialog::new(self.settings.saved, self.objects.available()));
+    }
+
+    async fn poll_settings(&mut self, closing: bool) {
+        if let Some(dialog) = &mut self.dialog
+            && dialog.saved(closing).await
+        {
+            self.settings.saved = dialog.draft;
+            self.settings.warning = None;
+            self.preview_settings(false);
+        }
+    }
+
     async fn key(&mut self, event: KeyEvent) -> anyhow::Result<()> {
+        if let Some(dialog) = &mut self.dialog {
+            if dialog.key(event, &self.settings.path) {
+                self.preview_settings(false);
+            }
+            return Ok(());
+        }
+        if event.code == KeyCode::F(2) {
+            self.preview_settings(true);
+            return Ok(());
+        }
         if let Some(help) = &mut self.help {
             match event.code {
                 KeyCode::Esc | KeyCode::Char('?') | KeyCode::F(1) => self.help = None,
@@ -308,6 +341,7 @@ impl App {
         if self.time.waiting
             && !self.log_viewer.history.searching()
             && self.help.is_none()
+            && self.dialog.is_none()
             && !self.modal.opened()
         {
             return self.time.submit(&mut self.log_viewer) || moved;
@@ -347,6 +381,7 @@ impl App {
     ) -> Task {
         tokio::spawn(async move {
             let mut app = App::new("TENTACLI");
+            app.settings = SettingsFile::load();
             use crate::plugins::utils::recording::{Recorder, Settings};
             app.save.recorder = context.read().await.get::<Arc<Recorder>>().cloned();
             app.log_viewer.history.settings = match &app.save.recorder {
@@ -378,10 +413,11 @@ impl App {
             'ui: loop {
                 let mut all_echoes: Vec<Echo> = app.try_update_all().await?;
                 guard.capture_mouse(
-                    app.help.is_some()
-                        || (app.objects.holds_focus()
-                            && !app.modal.holds_focus()
-                            && !app.save.open),
+                    app.dialog.is_none()
+                        && (app.help.is_some()
+                            || (app.objects.holds_focus()
+                                && !app.modal.holds_focus()
+                                && !app.save.open)),
                 )?;
 
                 tokio::select! {
@@ -406,6 +442,7 @@ impl App {
                     },
                     scheduled = ticker.tick() => {
                         app.save.poll(false).await;
+                        app.poll_settings(false).await;
                         selection_dirty |= app.poll_history();
                         if std::mem::take(&mut selection_dirty) {
                             let selected = app.log_viewer.selected();
@@ -451,6 +488,7 @@ impl App {
             }
 
             app.save.poll(true).await;
+            app.poll_settings(true).await;
             Ok(())
         })
     }
@@ -502,8 +540,17 @@ events_runtime! {
     }
 }
 
-impl UIComponent for App {
+impl App {
     fn render(&mut self, frame: &mut Frame, rect: Rect) {
+        let settings = self
+            .dialog
+            .as_ref()
+            .map_or(self.settings.saved, |dialog| dialog.draft);
+        self.render_ui(frame, rect, &settings);
+        settings.general.theme.apply(frame.buffer_mut(), rect);
+    }
+
+    fn render_ui(&mut self, frame: &mut Frame, rect: Rect, settings: &Settings) {
         frame.render_widget(Clear, rect);
         frame.render_widget(Block::default().style(Style::default().bg(BLACK_BG)), rect);
         // --------LOG OUTPUT------------------------------------------
@@ -544,6 +591,7 @@ impl UIComponent for App {
         if editing || !HELP.append(&mut controls, hint_area.width) {
             F1_HELP.append(&mut controls, hint_area.width);
         }
+        SETTINGS.append(&mut controls, hint_area.width);
         QUIT.hint_if(!editing && !self.save.open && self.help.is_none())
             .append(&mut controls, hint_area.width);
         let remaining = hint_area.width.saturating_sub(controls.width() as u16);
@@ -567,20 +615,35 @@ impl UIComponent for App {
                     .fg(Color::Yellow),
             );
         }
-        let hints = Line::from(hints);
+        let hints = if self.dialog.is_some() {
+            let path = Line::from(self.settings.path.to_string_lossy()).fg(MUTED);
+            if path.width() > usize::from(hint_area.width) {
+                path.right_aligned()
+            } else {
+                path
+            }
+        } else if let Some(warning) = &self.settings.warning {
+            Line::from(format!(" F2  {warning}")).fg(Color::LightRed)
+        } else {
+            Line::from(hints)
+        };
         let mut block = Block::bordered().border_set(border::EMPTY);
         if hints.width() + info.width() < usize::from(hint_area.width) {
             block = block.title_bottom(info.right_aligned());
         }
         frame.render_widget(block, rect);
-        let hint = Paragraph::new(hints).alignment(Alignment::Left);
-
-        frame.render_widget(hint, hint_area);
+        frame.render_widget(hints, hint_area);
 
         let modal_layout = center(rect, Constraint::Percentage(70), Constraint::Percentage(70));
 
-        self.log_viewer.render(frame, left_column);
-        self.json_navigator.render(frame, right_column);
+        self.log_viewer.render(frame, left_column, settings);
+        self.json_navigator.render(frame, right_column, settings);
+        let focused = if self.json_navigator.holds_focus() {
+            JsonNavigator::layout(right_column)[0]
+        } else {
+            LogViewer::layout(left_column)[0]
+        };
+        panel_focus(frame, focused, settings.general);
 
         let objects_layout = || {
             let width = rect.width.saturating_mul(88) / 100;
@@ -590,6 +653,28 @@ impl UIComponent for App {
                 Constraint::Percentage(80),
             )
         };
+        if let Some(dialog) = &mut self.dialog {
+            match dialog.tab() {
+                Tab::General => {
+                    if self.objects.holds_focus() {
+                        self.objects.preview(
+                            frame,
+                            objects_layout(),
+                            self.objects.group(),
+                            settings,
+                        );
+                    }
+                }
+                Tab::Hex => Group::Json.highlight(frame, JsonNavigator::layout(right_column)[1]),
+                Tab::Observer => {
+                    let area = objects_layout();
+                    self.objects.preview(frame, area, Group::Observer, settings);
+                    Group::Observer.highlight(frame, area);
+                }
+            }
+            dialog.render(frame, rect);
+            return;
+        }
         if let Some(help) = &mut self.help {
             let anchor = if self.modal.opened() {
                 modal_layout
@@ -607,7 +692,7 @@ impl UIComponent for App {
                 Group::Json => Some(JsonNavigator::layout(right_column)[0]),
                 Group::Viewer | Group::Observer | Group::Search | Group::Exclusions => {
                     let area = objects_layout();
-                    self.objects.preview(frame, area, help.group());
+                    self.objects.preview(frame, area, help.group(), settings);
                     Some(area)
                 }
                 Group::Time => {
@@ -626,7 +711,7 @@ impl UIComponent for App {
                     Some(area)
                 }
                 Group::Choices => {
-                    self.modal.render(frame, modal_layout);
+                    self.modal.render(frame, modal_layout, settings);
                     Some(modal_layout)
                 }
                 Group::Global => None,
@@ -635,7 +720,7 @@ impl UIComponent for App {
             return;
         }
         if self.objects.holds_focus() {
-            self.objects.render(frame, objects_layout());
+            self.objects.render(frame, objects_layout(), settings);
         }
         // Server choices take precedence over browsing.
         if self.save.open {
@@ -648,7 +733,7 @@ impl UIComponent for App {
                 self.log_viewer.history.times(),
             );
         }
-        self.modal.render(frame, modal_layout);
+        self.modal.render(frame, modal_layout, settings);
     }
 }
 

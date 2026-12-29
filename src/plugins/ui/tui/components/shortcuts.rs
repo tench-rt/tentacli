@@ -54,6 +54,7 @@ pub const INSPECT: Shortcut = shortcut("→", "Inspect packet").explain("Inspect
 pub const OBJECTS: Shortcut = shortcut("O", "Objects").explain("Open or close the object browser");
 pub const HELP: Shortcut = shortcut("F1/?", "Help").explain("Show shortcuts (F1 in text fields)");
 pub const F1_HELP: Shortcut = shortcut("F1", "Help");
+pub const SETTINGS: Shortcut = shortcut("F2", "Settings").explain("Open TUI settings");
 pub const QUIT: Shortcut = shortcut("q", "Quit");
 pub const SAVE: Shortcut = shortcut("Ctrl+S", "Save session");
 

@@ -45,6 +45,8 @@ mod barony;
 #[cfg(any(feature = "wow-wotlk", feature = "uo"))]
 mod game_activity;
 mod help;
+mod settings;
+
 #[cfg(feature = "mindustry")]
 mod mindustry;
 #[cfg(feature = "terraria")]

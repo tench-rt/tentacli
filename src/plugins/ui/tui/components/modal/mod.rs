@@ -20,6 +20,7 @@ use crate::plugins::ui::tui::events::traits::{
     EventHandler, EventSystem, EventsRuntime, WithEventSystem,
 };
 use crate::plugins::ui::tui::layout::center;
+use crate::plugins::ui::tui::settings::Settings;
 use crate::plugins::ui::tui::traits::{Focusable, UIComponent};
 
 #[derive(Default)]
@@ -72,7 +73,7 @@ impl Modal {
 }
 
 impl UIComponent for Modal {
-    fn render(&mut self, frame: &mut Frame, rect: Rect) {
+    fn render(&mut self, frame: &mut Frame, rect: Rect, settings: &Settings) {
         if self.opened() {
             let instructions = hints(self.shortcuts(), rect.width.saturating_sub(2));
             let title = Line::from(
@@ -93,6 +94,7 @@ impl UIComponent for Modal {
             self.list.render(
                 frame,
                 center(rect, Constraint::Percentage(50), Constraint::Percentage(50)),
+                settings,
             );
         }
     }

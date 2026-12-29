@@ -58,7 +58,7 @@ async fn key(objects: &mut Objects, key: KeyCode) {
 fn draw(objects: &mut Objects, width: u16, height: u16) -> String {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     let frame = terminal
-        .draw(|frame| objects.render(frame, frame.area()))
+        .draw(|frame| objects.render(frame, frame.area(), &Default::default()))
         .unwrap();
     frame
         .buffer
@@ -257,7 +257,7 @@ async fn tabs_share_one_row_inside_the_frame_and_keep_the_pin_count_distinct() {
     let mut terminal = Terminal::new(TestBackend::new(125, 18)).unwrap();
     for (viewer, observer) in [(FOCUS_BG, HEADER_BG), (HEADER_BG, FOCUS_BG)] {
         let frame = terminal
-            .draw(|frame| objects.render(frame, frame.area()))
+            .draw(|frame| objects.render(frame, frame.area(), &Default::default()))
             .unwrap();
         let lines = frame
             .buffer
@@ -294,7 +294,7 @@ async fn observer_highlights_the_current_type_and_name_and_warns_only_for_active
     let mut terminal = Terminal::new(TestBackend::new(125, 18)).unwrap();
     let mut colors = |objects: &mut Objects, line: usize, text: &str| {
         let frame = terminal
-            .draw(|frame| objects.render(frame, frame.area()))
+            .draw(|frame| objects.render(frame, frame.area(), &Default::default()))
             .unwrap();
         let row = frame.buffer.content.chunks(125).nth(line).unwrap();
         let line = row.iter().map(|cell| cell.symbol()).collect::<String>();
@@ -512,6 +512,71 @@ async fn long_state_scrolls_immediately_and_each_pane_keeps_its_position() {
     assert_eq!(objects.pins[0].history_scroll, 0);
     key(&mut objects, KeyCode::Home).await;
     assert_eq!(objects.field_scroll, 0);
+}
+
+#[tokio::test]
+async fn settings_mark_changed_values_at_constant_intensity_until_expiry() {
+    use crate::plugins::ui::tui::settings::{Settings, Theme};
+    use ratatui::style::{Color, Modifier};
+    let mut objects = browser();
+    key(&mut objects, KeyCode::Enter).await;
+    update(&objects, |world| {
+        world.get_mut(&11).unwrap()["stats"]["hp"] = 55.into()
+    });
+    objects.tick();
+    let mut settings = Settings::default();
+    let mut terminal = Terminal::new(TestBackend::new(120, 20)).unwrap();
+    let mut field = |age, settings: &Settings| {
+        let hp = objects.pins[0]
+            .fields
+            .iter_mut()
+            .find(|f| f.path == "stats.hp")
+            .unwrap();
+        hp.changed = Some(Instant::now() - Duration::from_millis(age));
+        let frame = terminal
+            .draw(|frame| {
+                objects.render(frame, frame.area(), settings);
+                let area = frame.area();
+                settings.general.theme.apply(frame.buffer_mut(), area);
+            })
+            .unwrap();
+        // The same path also appears in History next to a timestamp.
+        let state = objects.fields_area;
+        let row = frame
+            .buffer
+            .content
+            .chunks(120)
+            .map(|row| &row[usize::from(state.left())..usize::from(state.right())])
+            .find(|row| {
+                row.iter()
+                    .map(|c| c.symbol())
+                    .collect::<String>()
+                    .contains("stats.hp")
+            })
+            .unwrap();
+        let cell = row.iter().find(|c| c.symbol() == "5").unwrap();
+        (
+            row.iter().any(|c| c.symbol() == "*"),
+            cell.fg,
+            cell.modifier,
+        )
+    };
+    let fresh = field(0, &settings);
+    assert!(!fresh.0);
+    assert_ne!(fresh.1, field(1800, &settings).1);
+    assert_eq!(field(3000, &settings).1, Color::White);
+    settings.object_observer.highlight_animation = false;
+    settings.object_observer.highlight_duration_ms = 10000;
+    settings.object_observer.change_markers = true;
+    let later = field(6000, &settings);
+    assert!(later.0);
+    assert_eq!(later.1, field(0, &settings).1);
+    assert!(!field(10000, &settings).0);
+    settings.general.theme = Theme::Monochrome;
+    let changed = field(500, &settings);
+    assert!(changed.0 && changed.2.contains(Modifier::UNDERLINED));
+    settings.object_observer.highlight_duration_ms = 0;
+    assert!(!field(0, &settings).0);
 }
 
 #[tokio::test]

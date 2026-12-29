@@ -14,6 +14,7 @@ use crate::events_runtime;
 use crate::plugins::ui::tui::events::traits::{
     EventHandler, EventSystem, EventsRuntime, WithEventSystem,
 };
+use crate::plugins::ui::tui::settings::Settings;
 use crate::plugins::ui::tui::theme::{LIST_HIGHLIGHT_BG, LIST_HIGHLIGHT_FG};
 use crate::plugins::ui::tui::traits::{Paginator, UIComponent};
 
@@ -87,7 +88,7 @@ impl StyledList {
 }
 
 impl UIComponent for StyledList {
-    fn render(&mut self, frame: &mut Frame, rect: Rect) {
+    fn render(&mut self, frame: &mut Frame, rect: Rect, settings: &Settings) {
         // Only clone the visible choices each frame.
         let height = rect.height as usize;
         let mut start = self
@@ -101,13 +102,16 @@ impl UIComponent for StyledList {
         let items = (start..(start + height).min(self.total_items))
             .map(|index| self.items[index].1.clone());
 
-        let list = List::new(items).highlight_style(
+        let mut list = List::new(items).highlight_style(
             Style::new()
                 .fg(LIST_HIGHLIGHT_FG)
                 .bg(LIST_HIGHLIGHT_BG)
                 .add_modifier(Modifier::BOLD),
         );
 
+        if settings.general.additional_markers {
+            list = list.highlight_symbol("❯ ");
+        }
         let mut window = ListState::default().with_selected(
             self.state
                 .selected()

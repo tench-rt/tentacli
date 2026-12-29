@@ -18,6 +18,7 @@ use crate::plugins::ui::tui::components::list::ItemType;
 use crate::plugins::ui::tui::components::objects::{Exclusions, Objects};
 use crate::plugins::ui::tui::components::shortcuts::{INSPECT, Shortcut, hints, shortcut};
 use crate::plugins::ui::tui::layout::{Values, split_vertical};
+use crate::plugins::ui::tui::settings::Settings;
 use crate::plugins::ui::tui::theme::{
     EXCLUDED_FG, HEADER_BG, MATCH_BG, MUTED, PANEL_BG, PIN_FG, RECORD_BG, TITLE_BG, TITLE_FG,
     excluded_style, match_style,
@@ -257,7 +258,7 @@ impl LogViewer {
 }
 
 impl UIComponent for LogViewer {
-    fn render(&mut self, frame: &mut Frame, rect: Rect) {
+    fn render(&mut self, frame: &mut Frame, rect: Rect, settings: &Settings) {
         let [top, bottom] = Self::layout(rect);
 
         let activity = self.activity.enabled;
@@ -377,12 +378,15 @@ impl UIComponent for LogViewer {
             let (items, selected) =
                 self.history
                     .window(activity as usize, area.height as usize, &self.activity);
-            let list = List::new(items).highlight_style(
+            let mut list = List::new(items).highlight_style(
                 Style::new()
                     .fg(LIST_HIGHLIGHT_FG)
                     .bg(LIST_HIGHLIGHT_BG)
                     .bold(),
             );
+            if settings.general.additional_markers {
+                list = list.highlight_symbol("❯ ");
+            }
             frame.render_stateful_widget(
                 list,
                 area,

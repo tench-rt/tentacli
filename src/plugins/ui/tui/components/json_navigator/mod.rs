@@ -31,6 +31,7 @@ use crate::plugins::ui::tui::events::traits::{
     EventHandler, EventSystem, EventsRuntime, WithEventSystem,
 };
 use crate::plugins::ui::tui::layout::{Values, split_horizontal};
+use crate::plugins::ui::tui::settings::Settings;
 use crate::plugins::ui::tui::theme::{MUTED, PIN_FG, TITLE_BG, TITLE_FG, match_style};
 use crate::plugins::ui::tui::traits::{Focusable, UIComponent};
 
@@ -52,9 +53,45 @@ pub struct JsonNavigator {
     hex_scroll: u16,
     hex_view: Rect,
     ensure_visible: bool,
+    preview: Option<Viewport>,
+}
+
+struct Viewport {
+    details: compact::Details,
+    json_scroll: u16,
+    json_view: Rect,
+    hex_scroll: u16,
+    hex_view: Rect,
+    ensure_visible: bool,
 }
 
 impl JsonNavigator {
+    // Resizing or showing byte markers can move both scroll positions.
+    // Keep only the viewport, never a copy of the selected packet.
+    pub fn preview(&mut self, active: bool) {
+        if active {
+            let details = self.details.preview();
+            self.preview = Some(Viewport {
+                details: std::mem::replace(&mut self.details, details),
+                json_scroll: self.json_scroll,
+                json_view: self.json_view,
+                hex_scroll: self.hex_scroll,
+                hex_view: self.hex_view,
+                ensure_visible: self.ensure_visible,
+            });
+        } else if let Some(view) = self.preview.take() {
+            if self.json_view.width != view.json_view.width {
+                self.line_offsets.clear();
+            }
+            self.details = view.details;
+            self.json_scroll = view.json_scroll;
+            self.json_view = view.json_view;
+            self.hex_scroll = view.hex_scroll;
+            self.hex_view = view.hex_view;
+            self.ensure_visible = view.ensure_visible;
+        }
+    }
+
     pub fn activity_path(&self) -> Option<&str> {
         self.activity.as_ref().map(|event| event.path.as_str())
     }
@@ -121,7 +158,7 @@ impl JsonNavigator {
         line
     }
 
-    fn render_hex(&mut self, frame: &mut Frame, area: Rect, in_match: bool) {
+    fn render_hex(&mut self, frame: &mut Frame, area: Rect, in_match: bool, settings: &Settings) {
         let mut block = Block::bordered().border_set(border::ROUNDED);
         let Some(OutputItem::Packet(packet)) = &self.output_item else {
             let title = Line::from(Span::raw("HEX — disabled").dark_gray().dim()).right_aligned();
@@ -129,14 +166,17 @@ impl JsonNavigator {
             return;
         };
         let view = block.inner(area);
-        let resized = self.hex_view != view;
-        self.hex_view = view;
         let body = &packet.content.body;
+        // Offsets above 0xffff need more than the minimum four digits.
+        let offset_width = body
+            .len()
+            .saturating_sub(1)
+            .checked_ilog(16)
+            .map_or(4, |digits| (digits as usize + 1).max(4));
         let columns = [16, 8, 4, 2, 1]
             .into_iter()
-            .find(|n| 5 + n * 3 <= view.width as usize)
+            .find(|n| offset_width + 1 + n * 3 <= view.width as usize)
             .unwrap_or(1);
-        let height = view.height as usize;
         let total = body.len().div_ceil(columns);
         let compact = self.activity.is_some() && !self.nav_active;
         let path = if self.nav_active {
@@ -151,14 +191,33 @@ impl JsonNavigator {
         } else {
             Vec::new()
         };
-        let ranges = if compact {
-            // A filtered packet may contain many matching IDs. The event card
-            // points only to the field that produced the selected event.
-            self.matches.event_bits.as_slice()
+        // The compact event card points only to its own field, even when
+        // other IDs in the packet match the object filter.
+        let event = self.matches.event_bits.as_slice();
+        let filters = if compact {
+            &[][..]
         } else {
-            &self.matches.bits
+            self.matches.filter_bits.as_slice()
         };
-        let active = if compact { ranges } else { &selection };
+        let first = filters
+            .first()
+            .into_iter()
+            .chain(event)
+            .min_by_key(|r| r.start);
+        let active = if compact { event } else { &selection };
+        let markers = settings.hex.highlight_markers
+            && view.height >= 2
+            && (!selection.is_empty() || first.is_some());
+        let height = if markers {
+            view.height / 2
+        } else {
+            view.height
+        };
+        // Scroll and page in data rows; marker lines carry no packet offsets.
+        let viewport = Rect { height, ..view };
+        let resized = self.hex_view != viewport;
+        self.hex_view = viewport;
+        let height = height as usize;
         let mut title = Line::from(Span::raw("HEX").fg(TITLE_FG).bg(TITLE_BG).bold());
         if packet.metadata.decompressed && area.width >= 20 {
             title
@@ -173,7 +232,7 @@ impl JsonNavigator {
             && let Some(hint) = hex::range_hint(packet, path.as_deref(), active, compact, remaining)
         {
             let mut line = Line::from(hint);
-            if self.nav_active && active.is_empty() && !ranges.is_empty() {
+            if self.nav_active && active.is_empty() && first.is_some() {
                 let label = if self.matches.event_bits.is_some() {
                     " Event "
                 } else {
@@ -191,6 +250,13 @@ impl JsonNavigator {
             && let Some(hint) = hex::bit_hint(packet, bits, area.width)
         {
             block = block.title_bottom(hint);
+        } else if markers {
+            let legend = if area.width >= 38 {
+                " E Event  F Filter  S Selection "
+            } else {
+                " E / F / S "
+            };
+            block = block.title_bottom(Line::from(legend).fg(PIN_FG).centered());
         }
         frame.render_widget(block, area);
 
@@ -200,7 +266,7 @@ impl JsonNavigator {
                 let end = (span.end - 1) / 8 / columns;
                 ensure_visible(&mut self.hex_scroll, start, end, height);
             } else if !self.nav_active {
-                self.hex_scroll = ranges.first().map_or(0, |range| {
+                self.hex_scroll = first.map_or(0, |range| {
                     let start = range.start / 8 / columns;
                     let rows = range.end.div_ceil(8 * columns) - start;
                     start.saturating_sub(height.saturating_sub(rows) / 2) as u16
@@ -210,11 +276,23 @@ impl JsonNavigator {
         let start = (self.hex_scroll as usize).min(total.saturating_sub(height));
         self.hex_scroll = start as u16;
         let rows = start..(start + height).min(total);
-        let lines = hex::lines(packet, columns, rows, &selection, ranges, in_match);
+        let lines = hex::lines(
+            packet,
+            columns,
+            rows,
+            hex::Highlights {
+                selection: &selection,
+                event,
+                filters,
+                in_match,
+                markers,
+            },
+        );
         frame.render_widget(Paragraph::new(lines), view);
     }
 
     pub fn clear(&mut self) {
+        self.preview = None;
         self.details = compact::Details::default();
         self.filter_id = None;
         self.activity = None;
@@ -236,7 +314,7 @@ impl JsonNavigator {
 }
 
 impl UIComponent for JsonNavigator {
-    fn render(&mut self, frame: &mut Frame, rect: Rect) {
+    fn render(&mut self, frame: &mut Frame, rect: Rect, settings: &Settings) {
         let [left, right] = Self::layout(rect);
 
         let path_line = if let Some(OutputItem::Packet(packet)) = &self.output_item {
@@ -248,8 +326,13 @@ impl UIComponent for JsonNavigator {
                 "/".to_string()
             };
 
+            let marker = if self.nav_active && settings.general.additional_markers {
+                "❯ "
+            } else {
+                ""
+            };
             Some(Line::from(Span::styled(
-                format!(" {} ", path_title),
+                format!(" {marker}{path_title} "),
                 Style::default()
                     .fg(Color::LightGreen)
                     .add_modifier(Modifier::BOLD),
@@ -289,7 +372,7 @@ impl UIComponent for JsonNavigator {
             None
         };
         let in_match = highlight.is_some_and(|span| self.matches.contains(span));
-        self.render_hex(frame, right, in_match);
+        self.render_hex(frame, right, in_match, settings);
         let ensure_selection = std::mem::take(&mut self.ensure_visible);
 
         let Some(item) = &self.output_item else {
@@ -496,6 +579,7 @@ impl EventHandler<events::SetItem> for JsonNavigator {
     async fn callback(&mut self, event: events::SetItem) -> anyhow::Result<Vec<Echo>> {
         let events::SetItem(item) = event;
 
+        self.preview = None;
         self.details = compact::Details::default();
         self.cursor.reset();
         self.nav_active = false;

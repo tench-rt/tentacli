@@ -568,7 +568,10 @@ impl History {
         let Some(rank) = self.cursors[1].rank.filter(|_| height > 0) else {
             return (Vec::new(), None);
         };
-        self.tree.height = height;
+        let preview = self.cursors[1].preview;
+        if !preview {
+            self.tree.height = height;
+        }
         self.reopen(rank, activity);
         let selected = Node {
             rank,
@@ -596,7 +599,9 @@ impl History {
                 }
             }
         }
-        self.tree.line = before;
+        if !preview {
+            self.tree.line = before;
+        }
         let mut previous = std::mem::take(&mut self.tree.items);
         let mut items = Vec::with_capacity(nodes.len());
         let mut lower = rank;
