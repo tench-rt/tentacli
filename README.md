@@ -1,6 +1,6 @@
 # Tentacli
 
-Tentacli is a Rust framework for exploring game network protocols. It connects directly to one or more servers as a client, decodes the packets it exchanges with them and tracks changes in the game world.
+Tentacli is a Rust framework for exploring game network protocols. It connects to one or more servers as a client, decodes packets and tracks changes in the game world. You can [record a session and replay it offline](src/plugins/utils/recording/README.md).
 
 ## Supported protocols
 
@@ -69,15 +69,7 @@ Tentacli is a Rust framework for exploring game network protocols. It connects d
 
 [Watch the full Barony walkthrough (3:33)](https://tench-rt.github.io/tentacli/)
 
-The [terminal UI](src/plugins/ui/tui) shown above is optional. You can build your own UI as a plugin or embed Tentacli in your application without a UI.
-
-## How Tentacli works
-
-Tentacli began as a console client for World of Warcraft. Today, [game plugins](src/plugins/games) share the same [connection management](src/client/reconnect.rs) and [session recording and replay](src/plugins/utils/recording/README.md) tools.
-
-- **Network plugins** manage TCP or UDP connections and split incoming data into packets.
-- **Processor plugins** decode packets, track game state and identify events.
-- **Core plugins** coordinate the connections and route events between plugins.
+The [terminal UI](src/plugins/ui/tui) is optional. You can build your own interface or embed Tentacli's [game plugins](src/plugins/games) in your application.
 
 ## Get involved
 

@@ -1,60 +1,58 @@
 # Record and replay a session
 
-In a live TUI, press **Ctrl+S** and **Enter** to save a `.ten` file. Type a path to replace the suggested name. The session keeps running. Existing files are never overwritten.
-
-For WoW WotLK, record directly to a file and replay it offline with these commands.
+In the live TUI, `Ctrl+S` then `Enter` saves a `.ten` snapshot. Recording continues. To write directly to a new file, use `--record` with an optional path. Neither method overwrites existing files.
 
 ```sh
-cargo run -- --record session.ten
-cargo run --features replay -- --replay session.ten
+cargo run --no-default-features --features cs16,tui -- --record match.ten
+cargo run --no-default-features --features cs16,tui,replay -- --replay match.ten --fast
 ```
 
-For OpenArena, use the same game feature on both runs. Replace `oa` with `uo` for Ultima Online.
+For headless recording, replace `tui` with `recording`. For replay, enable every game in the file. Replay decodes incoming packets offline and displays outgoing packets without sending them.
 
-```sh
-cargo run --no-default-features --features oa,tui -- --record arena.ten
-cargo run --no-default-features --features oa,tui,replay -- --replay arena.ten --fast
-```
+## When recording starts
 
-- `--replay` preserves millisecond intervals by default. Use `--fast` to skip delays. Enable all games present in the file.
-- Replay feeds incoming packets through their processors and displays recorded replies. It opens no game connections. Local game assets can enrich names and descriptions.
-- A WoW replay build also reads `World.log`. Activity can show recorded client requests such as `CMSG_USE_ITEM` alongside server events. Replay decodes these requests without sending them. With no CLI path, [replay.toml](../replay/replay.toml) selects the file and speed. Legacy log filters apply only to text files.
-- For a headless client, enable `recording` explicitly. The `tui` feature already includes it.
+On each connection, the first matching incoming packet opens a new stream and becomes its first packet.
 
-## What gets saved
+| Game | Cargo feature | Default start |
+| --- | --- | --- |
+| [WoW WotLK](../../games/wow/wotlk/connection.toml) | `wow-wotlk` | `SMSG_LOGIN_VERIFY_WORLD` |
+| [UO Classic](../../games/uo/connection.toml) | `uo` | `LOGIN_CONFIRM` |
+| [OpenArena](../../games/openarena/connection.toml) | `oa` | `SVC_GAMESTATE` |
+| [CS 1.6](../../games/cs16/connection.toml) | `cs16` | `SVC_SERVERINFO` |
+| [Barony](../../games/barony/connection.toml) | `barony` | First incoming packet |
+| [Mindustry](../../games/mindustry/connection.toml) | `mindustry` | `STREAM_BEGIN` |
+| [Terraria](../../games/terraria/connection.toml) | `terraria` | `PLAYER_INFO` |
+| [Windward](../../games/windward/connection.toml) | `windward` | `RESPONSE_ID` |
 
-Each game's `connection.toml` has a `[recording]` section. `start_at` includes the named packet on each connection. `exclude` skips exact packet names. Keep the initial state and updates needed by later packets, especially OpenArena delta snapshots.
+In the game's `connection.toml`, use `[recording]` to override the defaults. Add the section for Barony if needed.
 
-| Plugin | Default start |
-| --- | --- |
-| [WoW](../../games/wow/wotlk/connection.toml) | `SMSG_LOGIN_VERIFY_WORLD` |
-| [UO](../../games/uo/connection.toml) | `LOGIN_CONFIRM` |
-| [OpenArena](../../games/openarena/connection.toml) | `SVC_GAMESTATE` |
+- `start_at` sets the first packet to save. CS 1.6 and OpenArena save the whole packet containing the start command.
+- `exclude` skips exact packet names. You cannot exclude the start packet. Skipping a base snapshot can make later updates impossible to decode.
 
-Login connections and known authentication packets are excluded even with custom settings. **Treat session files as private.** They can contain chat, player names and server data. TUI filters and object exclusions only affect the display.
+TUI filters only affect the display. WoW and UO skip login connections, but recordings can still contain chat, player names and server data.
 
-If the live terminal falls behind, `UI updates missed` counts skipped notifications. These can be packet batches or internal state changes. The recorder uses a separate queue. Save the session with `Ctrl+S` and replay it to inspect packets that the live view missed.
+## Timing
 
-## Navigate by time
+`--replay FILE` bypasses [replay.toml](../replay/replay.toml) and preserves packet timing. `--fast` skips delays while keeping timestamps.
 
-Press `T` in Log Viewer or Activity during a live session or replay. Use the local time displayed in the log. You can enter a minute (`12:03`), a second (`12:03:15`) or a timestamp with milliseconds (`12:03:15.250`). For sessions spanning multiple days, prefix the time with a date, for example `2026-01-02 00:01:15`.
+Without a CLI path, replay reads `session_path` (alias `world_log_path`) and `realtime` from the config. `--fast` and `--realtime` override the timing. Only WoW `World.log` uses `opcodes` and `dedup`.
 
-- Enter **From** and press `Enter` to jump to the first visible packet or event at or after that time. The selection stays in place as new packets arrive. Use `End` to follow the latest entry again.
-- Press `Tab` to add **To** before pressing `Enter` to filter both views. The end includes the entire unit you typed. For example, `12:03:15` includes entries through `12:03:15.999`.
-- Press `Esc` inside the dialog to cancel. In the log, `Esc` clears the time range and retains the selected packet and any object filter.
+In Packets or Activity, `T` searches retained history without moving the replay clock.
 
-Time navigation uses the retained history. It does not change playback speed or the contents of the recording.
+- **From** jumps to the first visible entry at or after a local time. Use `End` to follow new entries again.
+- Add **To** with `Tab` to filter both views. An end time of `12:03:15` includes entries through `12:03:15.999`. For multi-day sessions, include the date (`2026-01-02 00:01:15`).
+- In the log, `Esc` clears the time range and keeps the object filter.
 
-## Long sessions
+## Storage
 
-[recording.toml](recording.toml) controls storage. Defaults are 128 MiB of memory budget and 512 MiB per disk store. The TUI keeps recent pages in memory and loads older packets, including JSON and HEX, on demand. Object filters search the retained pages. The memory budget covers history and capture buffers. Decoding, live world state and other process allocations take additional space.
+In [recording.toml](recording.toml), `memory_mib` defaults to 128. The recorder uses a quarter of that budget before spilling to disk or stopping in memory mode. `disk_mib` defaults to 512 each for the recording and the TUI cache.
 
 | Mode | Recording | Older TUI pages |
 | --- | --- | --- |
-| `temporary` (default) | Starts in RAM, spills to a private temporary file, removed on exit | Temporary files |
+| `temporary` (default) | Spills from RAM to a temporary file removed on exit | Temporary files |
 | `persistent` or `--record` | Writes directly to a new file | Temporary files |
-| `memory` | Stays in RAM until explicitly saved | Expire when memory fills |
+| `memory` | Stays in RAM until explicitly saved | Expire when RAM fills |
 
-The recording stops visibly at its limit and keeps completed blocks. The separate TUI cache expires the oldest pages when full and shows an expired count. A saved copy uses additional disk space. Interrupted recordings can be replayed up to the last complete block.
+When full, the recorder stops and the TUI cache drops its oldest pages. An interrupted [TEN file](../session/ten/FORMAT.md) remains readable through the last complete block.
 
-The [TEN format](../session/ten/FORMAT.md) stores indexed blocks. Game plugins opt in through [`NetworkPlugin::session_profile()`](../../../client/plugin.rs). The network label identifies the stream. Login plugins leave the default `None`.
+`UI updates missed` counts skipped display notifications. The recorder has its own queue. Save a snapshot to inspect packets the live view missed.

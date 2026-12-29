@@ -12,38 +12,32 @@ or `~/.config/tentacli/uo/connection.toml` on Linux. Set the host, credentials
 and client version in your private copy. The sample targets `127.0.0.1:2593`.
 Use `connection.game_host` to override the address returned by the shard.
 
-Run UO alone with the terminal interface or the debug UI. The default
-features also start WotLK.
+The default features also start WotLK. To run UO alone, use the TUI or debug UI.
 
 ```bash
 cargo run --no-default-features --features uo,tui
 cargo run --no-default-features --features uo,dbg-ui
 ```
 
-`uo-login` selects a shard and `uo-game` selects a character. The session
-answers version requests and sends pings. If the game connection drops,
-Tentacli logs in again to obtain a fresh relay key.
+`uo-login` selects a shard and `uo-game` selects a character. If the game
+connection drops, Tentacli logs in again for a fresh, single-use relay key.
 
 - `autoselect.shard_name` and `autoselect.character_name` accept regular
-  expressions. An empty pattern opens a choice prompt. Use the arrow keys
-  and Enter in the TUI.
+  expressions. An empty pattern opens a choice prompt.
 - Character creation is off by default. To create a human warrior on an empty
   account, set `common.create_character_if_empty = true` and `common.new_character_name`.
 - `common.compression` controls Huffman decoding on the game connection.
-  Add the `websocket` feature to stream packet events.
+
+[Recording](../../utils/recording/README.md) starts at `LOGIN_CONFIRM` by
+default. The `.ten` stream stores the client version and the selected name
+when known. Replay uses them to decode packets and identify the local character.
 
 ## Activity
 
-Press `A` on the game connection to follow nearby mobiles, combat, item
-requests, menus and trade. Select an event to highlight its bytes, then
-press `→` to inspect the matching JSON field. Press `F` on a serial to
-follow that object.
-
 - `ENTER_WORLD` links to the local serial in `LOGIN_CONFIRM`. `MAP` shows
   the initial map and later changes.
-- `APPEARED` and `LEFT_VIEW` track mobiles entering or leaving view. Expand
-  `MOVEMENT` with `Enter`, then expand a mobile to see `MOVE`, `RUN` and
-  `TURN`. Each serial has its own row, even when names match.
+- `APPEARED` and `LEFT_VIEW` track mobiles entering or leaving view.
+  `MOVEMENT` groups `MOVE`, `RUN` and `TURN` by serial, even when names match.
   A step that changes facing generates one event. Repeated
   positions and equipment refreshes without motion generate none. Name replies
   can fill in an earlier appearance in the viewer.
@@ -207,30 +201,24 @@ The inspector omits distances after a movement acknowledgement without
 coordinates and for inventory slots. Skill values retain their original
 tenths alongside decimal values.
 
-After login the client automatically requests missing mobile names (0x98)
-and advertised tooltip revisions (0xD6 or the older 0xBF/0x10). Requests
-are limited to one packet every 250 ms, with up to 16 objects per modern
-tooltip request. The shard decides which names and properties are visible.
-No local game files or configuration settings are required for these requests.
+During live play, Tentacli requests missing mobile names (0x98) and advertised
+tooltip revisions (0xD6 or the older 0xBF/0x10). The plugin queues up to 512
+lookups of each kind and sends one request every 250 ms at most. A 0xD6
+request can group up to 16 objects. The shard decides what to disclose.
 
-For item labels, body types, palette names and localized text, the live plugin
-looks for `tiledata.mul`, `mobtypes.txt`, `hues.mul` and `Cliloc.enu` in
+### Local game files
+
+Live sessions and replays look up item labels, body types, palette names
+and localized text in `tiledata.mul`, `mobtypes.txt`, `hues.mul` and `Cliloc.enu` under
 `~/UO/Ultima Online Classic`. Missing files fall back to built-in labels
 and raw IDs. Shards can customize graphics, names and localization entries.
 
-The plugin starts reading client files during login. It can send the game
-login and process movement while the localization table loads. A packet with
-localized text waits for the table so the first translation is available.
-
-For compressed `Cliloc.enu`, the plugin saves one expanded copy under
+For compressed `Cliloc.enu`, the plugin caches the expanded table under
 `tentacli/uo/cliloc-enu.cache` in the system's user cache directory
-(`~/.cache` by default on Linux). The file contains client strings and
-checksums only. The plugin checks both files on startup and rebuilds stale
-or damaged copies. Deleting the cache is safe. A read-only cache directory
-does not prevent login.
+(`~/.cache` by default on Linux). It rebuilds stale or damaged copies.
 
 `PLAY_SOUND` displays `playback_mode` as `QUIET_REPEAT` (0) or `PLAY_ONCE` (1).
-The live plugin reads [sound names](https://github.com/ClassicUO/ClassicUO/blob/main/src/ClassicUO.Assets/SoundsLoader.cs#L47)
+The plugin reads [sound names](https://github.com/ClassicUO/ClassicUO/blob/main/src/ClassicUO.Assets/SoundsLoader.cs#L47)
 from `soundLegacyMUL.uop` or the `soundidx.mul` and `sound.mul` pair in the
 same directory. It also checks aliases in `Sound.def`. If a filename is
 available, `sound_name` shares the two bytes of the numeric `sound` ID.
@@ -275,7 +263,7 @@ messages. The inspector retains unrecognized subcommand arguments as bytes.
   still needs a decoder for meaningful field names.
 - The transport supports unencrypted Classic login and optional Huffman
   compression in the game. It masks account passwords, relay keys and private
-  chat command arguments in the inspector. Use a dedicated test account.
+  chat command arguments in the inspector.
 
 ## Using the packet API
 
@@ -309,9 +297,8 @@ transport can supply secrets after trace data is prepared.
 
 ## Verification
 
-Run `cargo test --no-default-features --features uo` for the offline suite.
-It uses loopback sockets and dummy data. No UO game installation or shard
-account is required.
+`cargo test --no-default-features --features uo` runs offline with loopback
+sockets and synthetic data.
 
 - [Server frames](../../../../tests/fixtures/uo_servuo.txt) contain 136 packets
   from [ServUO serializers](https://github.com/ServUO/ServUO/blob/d76bf4443cf76d081ddaf8f57c87ff33749256af/Server/Network/Packets.cs) and scripts. Each row pairs the

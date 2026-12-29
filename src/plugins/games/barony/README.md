@@ -1,13 +1,16 @@
-# Barony
+# Barony v5.0.2
 
-Observe a new four-player Direct-IP lobby in Barony v5.0.2. The observer uses one player slot.
-
-Set `host` and `version` in [connection.toml](connection.toml) to match the host. Start the observer before the host starts the game.
+Join a new four-slot Direct IP lobby before the host starts the game. Tentacli occupies one slot. In [connection.toml](connection.toml), set `host` to the lobby address and match `version` exactly, including the leading `v`.
 
 ```sh
 cargo run --no-default-features --features barony,tui
 ```
 
-Press `A` for Activity and `O` for objects. Search with `/` (try `vendor`, `breakable` or `trap`), pin with `Enter`, filter with `F` and save a session with `Ctrl+S`.
+## Where object names come from
 
-Game files are optional. The plugin checks the default Steam folder or `BARONY_DATA_DIR`. It reads local definitions, maps, generator entries in `log.txt` and matching multiplayer saves for follower names. `[map]` and `[inferred]` mark estimates. Host updates take priority.
+Tentacli looks for game files in the default Steam library. For a custom install, set `BARONY_DATA_DIR` to the Barony folder. Local maps and generator entries in `log.txt` help identify rooms and objects. Matching multiplayer saves can supply follower names.
+
+- `[map]` marks objects identified from the local map.
+- `[inferred]` marks deductions from related events, such as a pressure plate triggering a trap.
+
+Host updates take precedence. [Recording and replay](../../utils/recording/README.md) work without local game files.

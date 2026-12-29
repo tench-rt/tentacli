@@ -1,9 +1,9 @@
 # OpenArena
 
-From the repository root, connect to the local UDP server on port 27960.
+The default server is `127.0.0.1:27960` (UDP).
 
 ```bash
-TENTACLI_CONFIG_DIR="$PWD/src/plugins/games" cargo run --no-default-features --features oa,tui
+cargo run --no-default-features --features oa,tui
 ```
 
 For another server, copy [connection.toml](connection.toml) to
@@ -26,16 +26,13 @@ Custom game modules may change the item, event or configstring tables.
 
 ## Watching a match
 
-For a practice match, run `addbot Angelyss 3` and `addbot Dark 3` in your
-local server console. Tentacli defaults to `FREE`. Pinning a player leaves
-the camera in place.
+The camera starts in `FREE` mode. Pinning a player leaves the camera in place.
 
-Set `follow = true` under `[spectator]` in [connection.toml](connection.toml)
-to watch a named player or a random participant. Optional `switch_interval_secs`
+Set `follow = true` under `[spectator]` to watch a player. `switch_interval_secs`
 rotates to a different player. Each `[[spectator.targets]]` block locks one
 map to a nickname and disables rotation there. If the player is absent,
-`on_missing = "free"` waits in free camera mode and `"random"` watches a
-stand-in until the player returns.
+`on_missing = "random"` (default) follows a stand-in until the player returns.
+Use `"free"` to wait in free camera mode.
 
 The Observer shows movement, visible powerups and ground contact. `WORLD`
 means static map geometry. A moving platform has its own entity ID. Only
@@ -43,26 +40,11 @@ the player in `FOLLOW` has full health, armor and ammo data. `FIRE_WEAPON`
 shows the snapshot's ammo count on the last shot in that snapshot.
 For other players, `PAIN` reports HP at the time of the hit.
 
-- `A` switches between **Packets** and **Activity**. Selecting an event
-  highlights its source field in the full packet's HEX dump. Use `PgUp`
-  and `PgDn` to scroll through the bytes. `→` opens the JSON at that field,
-  and `Esc` returns to the event. Green **+** marks an appearance,
-  amber **−** a departure from view and red **×** a death or destruction.
-- Press `Enter` on a `MOVEMENT` group, then on a player to inspect each change.
-  Consecutive shots group by shooter and impacts by target.
-- `O` opens the visible entities. Find one with `/` and track it with `Enter`.
-  `H` switches between events and property changes. Use `G` to expand an
-  update or `/` on a field to filter its history. Each pin keeps up to
-  256 events and a separate history of 256 field changes, retaining whole
-  updates. Player slots can be reused, including zero.
-- In either object tab, `X` excludes the selected ID and `Shift+X` excludes
-  its type for this session. This pauses matching pins and hides their events.
-  If only the killer is excluded, the victim's death and its cause remain
-  visible without the killer's name or ID. **Packets** keeps the complete snapshot.
-  Press `E` to review exclusions, then `Enter` to restore one or `C` for all.
-- On an entity ID, `F` pins that object and filters both views. **Activity**
-  keeps only events involving the object, even when a snapshot includes
-  several players. `Esc` clears the filter.
+Player slots, including slot 0, can be reused. Activity groups movement by
+player, shots by shooter and impacts by target. Filtering by entity keeps
+only that entity's events in Activity and the full matching snapshots in
+Packets. Excluding a killer hides their identity but preserves the victim's
+death and its cause.
 
 ## Object descriptions
 
@@ -117,6 +99,7 @@ within pickup range in the same snapshot and only one player can account for it.
 ## Reading the wire fields
 
 `SVC_GAMESTATE` establishes the map, player slots and entity baselines.
+This is the default [recording](../../utils/recording/README.md) start.
 `SVC_SNAPSHOT` lists the entity changes relative to `base_sequence`.
 An empty `entities` array means no entity records were sent. The player
 state can still change. If a base is missing, Tentacli requests a full

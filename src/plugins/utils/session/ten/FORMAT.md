@@ -1,6 +1,6 @@
 # TEN version 1
 
-All integers are unsigned and little-endian. All sizes and file offsets are in bytes. Checksums use CRC-32 (IEEE). The container treats the tag and data of each record as application-defined values.
+Container integers are unsigned and little-endian. Sizes and file offsets are in bytes. Checksums use CRC-32 (IEEE). Record tags and payloads are application-defined.
 
 | Section | Layout in file order |
 | --- | --- |
@@ -30,4 +30,13 @@ The opcode begins with a kind byte. Kind 0 is empty, kinds 1–4 carry a u8, u16
 
 In an incoming packet, bit 0 marks an already expanded body. Bit 1 adds a u32 byte length and a JSON array containing the reader’s initial JSON string, byte offsets, bit ranges and MSB-first flag.
 
-WoW (`world`) uses empty plugin data. UO (`uo-game`) stores four version bytes followed by the selected character name in UTF-8, if known. OpenArena (`openarena`) stores the protocol number (u16). Its incoming messages are reassembled and independent of the live channel before storage. See [the session module](../mod.rs) for the application codec.
+The [session codec](../mod.rs) uses the network plugin's label to identify each stream. Its [session profile](../../../../client/plugin.rs) defines the extra data in the Begin record.
+
+| Stream label | Plugin data after the zero byte |
+| --- | --- |
+| `world`, `cs16`, `barony`, `mindustry`, `terraria` | Empty |
+| `uo-game` | Four version bytes followed by the selected character's UTF-8 name, if known |
+| `openarena` | Protocol number (u16, little-endian) |
+| `windward` | Captain's public name in UTF-8, empty for spectators and older recordings |
+
+OpenArena reassembles messages before [recording](../../recording/README.md) so replay can decode them without the live channel.

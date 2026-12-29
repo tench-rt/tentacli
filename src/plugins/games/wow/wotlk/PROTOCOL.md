@@ -1,30 +1,24 @@
 # World of Warcraft WotLK
 
-The default build enables `wow-wotlk` and `tui`. The plugin targets WoW 3.3.5a (build 12340).
+The default build targets WoW 3.3.5a (12340) with the terminal UI.
 
 ## Connecting
 
-Copy [connection.toml](connection.toml) to `$HOME/.config/tentacli/wow/wotlk/connection.toml`.
-In this private copy, set `host` (login host and port), `account_name` and
-`password` under `[connection]`. To prevent automatic character creation on
-an empty realm, set `create_character_if_empty = false` under `[common]`.
-
-Run this command from the repository root.
-
-```sh
-TENTACLI_CONFIG_DIR="$HOME/.config/tentacli" cargo run
-```
+In a private copy of [connection.toml](connection.toml) at
+`$TENTACLI_CONFIG_DIR/wow/wotlk/connection.toml`, set `host` (login host and
+port), `account_name` and `password` under `[connection]`.
 
 Tentacli authenticates on `login` and connects to the selected realm on `world`.
-Under `[autoselect]`, leave `realm_name` and `character_name` empty to choose
-in the TUI, or use regular expressions such as `^MyRealm$` for an exact match.
-See the `[reconnect]` section in [connection.toml](connection.toml).
+Under `[autoselect]`, `realm_name` and `character_name` accept regular expressions
+such as `^MyRealm$`. An empty pattern opens the TUI selection prompt.
+The sample enables automatic character creation on an empty realm.
+Set `common.create_character_if_empty = false` to disable it.
 
 ## Following an object
 
-One `SMSG_UPDATE_OBJECT` packet can describe several objects. Select a block's
-`guid` in JSON and press `F` to find packets referencing that GUID. Press `O`
-to inspect the object's accumulated state.
+One `SMSG_UPDATE_OBJECT` packet can describe several objects. Press `F` on a
+block's `guid` to filter Packets and Activity. The pin in Object Observer
+shows the object's state across updates.
 
 | Block or packet | Effect in Object Viewer |
 | --- | --- |
@@ -33,10 +27,6 @@ to inspect the object's accumulated state.
 | `OutOfRangeObjects`, `SMSG_DESTROY_OBJECT` | Remove the object from view. A pin keeps its last known state. |
 
 ## Activity
-
-Press `A` on the world connection to follow gameplay. Select a row to see
-the packet name, field path and highlighted bytes. Press `→` to inspect the
-full JSON. Use `F` on a participant's GUID to filter the log.
 
 Set `TENTACLI_WOW_DBC_DIR` to the directory containing build 12340
 `Spell.dbc`, `Achievement.dbc`, `SpellItemEnchantment.dbc`, `Map.dbc` and
@@ -64,7 +54,7 @@ creature names come from server replies.
 - `CHAT` and `EMOTE` show speech, channel messages, gestures and NPC dialogue.
   Other system notices and addon payloads stay in the packet log. `ACHIEVEMENT`
   uses the earned packet so the chat announcement adds no duplicate.
-- Press `Enter` on `MOVEMENT` to see movers, then on a mover to see each update.
+- `MOVEMENT` groups updates by mover.
   `MONSTER_MOVE` shows one row per route with duration in milliseconds.
   A cyclic route has no final destination. A transport uses relative
   coordinates. `MOVE_STOP` shows the stop position. Player movement includes
@@ -101,6 +91,7 @@ checks the four-byte size prefix against the expanded zlib data.
 
 ## Offline playback
 
-By default, [session recording](../../../utils/recording/README.md) starts at
-`SMSG_LOGIN_VERIFY_WORLD`. Replay also accepts MaNGOS-style `World.log` files.
-The [text logger](../logger/logger.toml) is optional and configured separately.
+[Session recording](../../../utils/recording/README.md) starts at
+`SMSG_LOGIN_VERIFY_WORLD` by default. Replay also accepts MaNGOS-style
+`World.log` files, including recorded client requests such as `CMSG_USE_ITEM`.
+The optional [text logger](../logger/logger.toml) writes server packets only.
