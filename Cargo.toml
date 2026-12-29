@@ -49,8 +49,10 @@ futures = "0.3.31"
 half = { version = "2", optional = true }
 hmac-sha = { version = "0.6.1", optional = true }
 inventory = "0.3"
+libloading = { version = "0.8", optional = true }
 lz4_flex = { version = "0.12", default-features = false, features = ["std", "safe-decode", "checked-decode"], optional = true }
 md4 = { version = "0.10", optional = true }
+md-5 = { version = "0.10", optional = true }
 memchr = { version = "2.7.4", optional = true }
 meta-packet = "0.1.0"
 num-bigint = { version = "0.4.6", optional = true }
@@ -80,7 +82,7 @@ default-dbg = ["wow-wotlk", "dbg-ui"]
 
 # Game plugins
 barony = []
-cs16 = ["dep:bzip2", "dep:crc32fast", "rand"] # Counter-Strike 1.6, GoldSrc protocol 48
+cs16 = ["dep:bzip2", "dep:crc32fast", "dep:libloading", "dep:md-5", "rand"] # Counter-Strike 1.6, GoldSrc protocol 48
 mindustry = ["flate2", "dep:crc32fast", "dep:lz4_flex", "dep:cesu8", "rand"] # Mindustry
 oa = ["rand", "dep:md4", "dep:zip", "flate2"] # OpenArena
 terraria = ["flate2", "dep:half"] # Terraria PC

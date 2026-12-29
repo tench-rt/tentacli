@@ -55,6 +55,27 @@ impl CalculateMetadata for Text {
     }
 }
 
+// GoldSrc writes packed fields least-significant bit first. The last
+// byte of a client command is padded with zeroes to a byte boundary.
+#[derive(Default)]
+pub struct BitWriter {
+    pub bytes: Vec<u8>,
+    pub bit: usize,
+}
+
+impl BitWriter {
+    pub fn write(&mut self, value: u32, width: usize) {
+        debug_assert!(width <= 32);
+        for i in 0..width {
+            if self.bit.is_multiple_of(8) {
+                self.bytes.push(0);
+            }
+            self.bytes[self.bit / 8] |= (((value >> i) & 1) as u8) << (self.bit % 8);
+            self.bit += 1;
+        }
+    }
+}
+
 // One LSB-first cursor for the entire command stream. Engine commands have
 // no length prefix. A game DLL registration supplies a strict byte limit.
 pub struct Stream {

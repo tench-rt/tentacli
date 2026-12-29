@@ -12,6 +12,10 @@ use crate::client::prelude::*;
 mod tests;
 
 pub const OOB: [u8; 4] = [255; 4];
+// TEN starts after the connection exchange. Preserve which svc_clientdata
+// layout this stream uses without writing credentials or relying on a
+// possibly changed local profile. Old recordings are always HLTV.
+pub const PLAYER_LAYOUT: &str = r#"{"player":true}"#;
 const SPLIT: [u8; 4] = [254, 255, 255, 255];
 // ReHLDS net.h defines MAX_NORMAL_FRAGMENTS using the 128-byte
 // CLIENT_FRAGMENT_SIZE_ONCONNECT. Apply NET_MAX_PAYLOAD after BZ2 as well.
@@ -200,7 +204,7 @@ impl BytesRead for PacketReader {
         Ok(())
     }
 
-    fn read(&mut self, buffer: &mut [u8], _: &CtxMap) -> Result<Packet> {
+    fn read(&mut self, buffer: &mut [u8], ctx: &CtxMap) -> Result<Packet> {
         if buffer.len() < 5 {
             return Err(std::io::Error::from(ErrorKind::UnexpectedEof).into());
         }
@@ -214,6 +218,9 @@ impl BytesRead for PacketReader {
             packet.set_body(buffer[5..].to_vec());
         } else {
             packet.set_packet_name("NETCHAN".into());
+            if ctx.get::<Live>().is_some_and(|l| l.config.team.is_player()) {
+                packet.set_json(PLAYER_LAYOUT.into());
+            }
             packet.set_body(buffer.to_vec());
             packet.metadata.decompressed = true;
         }

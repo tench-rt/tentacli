@@ -176,6 +176,10 @@ pub(super) fn collect(name: &str, item: &Record<'_>, out: &mut PacketActivity) {
                 _ => "sentence",
             };
             let text = row[key].as_str().unwrap_or_default();
+            if let Some(reason) = row["team_restriction"].as_str() {
+                out.events.push(item.event("TEAM", reason, key));
+                return;
+            }
             if name == Msg::TEXT_MSG
                 && let Some(mode) = spectator_view(text.trim())
             {

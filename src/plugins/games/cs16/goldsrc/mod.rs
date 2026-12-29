@@ -15,4 +15,5 @@ pub mod state;
 pub mod stream;
 pub mod users;
 
+mod idle;
 mod munge;

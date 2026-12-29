@@ -2,12 +2,14 @@ mod accepted;
 mod challenge;
 mod notice;
 mod reject;
+mod steam;
 mod types;
 
 use super::opcodes::Connectionless as Opcode;
 use crate::client::prelude::*;
 
 pub use challenge::Builder;
+pub(in crate::plugins::games::cs16) use steam::{SteamRuntime, SteamSession};
 
 pub struct ConnectionProcessor;
 

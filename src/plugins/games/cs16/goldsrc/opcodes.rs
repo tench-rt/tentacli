@@ -70,9 +70,11 @@ opcodes! {
 opcodes! {
     pub struct Client(u8) {
         pub const CLC_NOP: u8 = 1;
+        pub const CLC_MOVE: u8 = 2;
         pub const CLC_STRINGCMD: u8 = 3;
         pub const CLC_DELTA: u8 = 4;
         pub const CLC_RESOURCELIST: u8 = 5;
+        pub const CLC_FILECONSISTENCY: u8 = 7;
     }
 }
 

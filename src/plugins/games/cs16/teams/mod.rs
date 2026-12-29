@@ -1,8 +1,11 @@
 mod attributes;
+mod join;
 mod membership;
 mod score;
 mod scoreboard;
 mod spectator;
+
+pub use join::Join;
 
 use crate::client::prelude::*;
 use crate::plugins::games::cs16::opcodes::UserMessage as Opcode;

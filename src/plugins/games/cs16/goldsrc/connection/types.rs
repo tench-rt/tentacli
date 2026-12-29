@@ -3,6 +3,10 @@ use super::super::opcodes::Connectionless;
 use crate::client::prelude::*;
 
 pub(super) fn outgoing(command: &'static str, args: &str) -> Packet {
+    with_ticket(command, args, &[])
+}
+
+pub(super) fn with_ticket(command: &'static str, args: &str, ticket: &[u8]) -> Packet {
     let mut packet = Packet::default();
     packet.set_type(PacketType::Outgoing);
     packet.set_opcode(command.into());
@@ -14,6 +18,9 @@ pub(super) fn outgoing(command: &'static str, args: &str) -> Packet {
         wire.extend_from_slice(args.as_bytes());
     }
     wire.push(b'\n');
+    // HLDS reads binary authentication data immediately after the line.
+    // The serializer consumes this copy before publishing the packet.
+    wire.extend_from_slice(ticket);
     packet.set_encoded_body(wire);
     packet
 }

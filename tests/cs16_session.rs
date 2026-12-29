@@ -9,7 +9,10 @@ use serde_json::Value;
 use tentacli::client::SharedContext;
 use tentacli::client::prelude::*;
 use tentacli::plugins::games::cs16::Processors;
-use tentacli::plugins::games::cs16::{Cs16Plugin, config::Config};
+use tentacli::plugins::games::cs16::{
+    Cs16Plugin,
+    config::{Config, Team},
+};
 use tokio::sync::{RwLock, mpsc};
 use tokio::time::{Instant, timeout};
 use tokio_util::sync::CancellationToken;
@@ -30,10 +33,15 @@ struct Client {
 
 impl Client {
     fn start(host: String, password: &str, ctx: CtxMap) -> Result<Self> {
+        Self::start_as(host, password, ctx, Team::Spectator)
+    }
+
+    fn start_as(host: String, password: &str, ctx: CtxMap, team: Team) -> Result<Self> {
         let mut cfg: Config =
             toml::from_str(include_str!("../src/plugins/games/cs16/connection.toml"))?;
         cfg.connection.host = host;
         cfg.connection.password = password.into();
+        cfg.connection.team = team;
         let context = Arc::new(RwLock::new(ctx));
         let cancel = CancellationToken::new();
         let (output, events) = async_broadcast::broadcast(1024);
@@ -77,7 +85,7 @@ impl Client {
                         ..
                     } => {}
                     HandlerOutput::Disconnected { reason, .. } => {
-                        anyhow::bail!("HLTV disconnected: {reason:?}")
+                        anyhow::bail!("CS 1.6 disconnected: {reason:?}")
                     }
                     _ => {}
                 }
@@ -324,6 +332,21 @@ async fn cs16_recorded_match() -> Result<()> {
 #[tokio::test]
 #[ignore = "requires a local HLDS or ReHLDS server with CS 1.6 and a free HLTV slot"]
 async fn cs16_local_hltv() -> Result<()> {
+    exercise_server(Team::Spectator).await
+}
+
+#[tokio::test]
+#[ignore = "requires a local CS 1.6 HLDS, Steam and a licensed account"]
+async fn cs16_local_player() -> Result<()> {
+    let team = match std::env::var("CS16_TEST_TEAM")?.as_str() {
+        "ct" => Team::Ct,
+        "t" => Team::T,
+        _ => anyhow::bail!("Select ct or t for this test"),
+    };
+    exercise_server(team).await
+}
+
+async fn exercise_server(team: Team) -> Result<()> {
     let port = std::env::var("CS16_TEST_PORT")
         .unwrap_or("27015".into())
         .parse::<u16>()?;
@@ -349,7 +372,11 @@ async fn cs16_local_hltv() -> Result<()> {
         ctx.insert(pair.0.clone());
         pair
     };
-    let mut client = Client::start(format!("127.0.0.1:{port}"), "", ctx)?;
+    let mut client = Client::start_as(format!("127.0.0.1:{port}"), "", ctx, team)?;
+    let mut own_slot = None;
+    let mut joined = false;
+    let mut stationary = 0;
+    let mut position = Value::Null;
     let mut seen = BTreeMap::<String, usize>::new();
     #[cfg(all(feature = "recording", feature = "replay"))]
     let mut observations = Vec::new();
@@ -363,6 +390,10 @@ async fn cs16_local_hltv() -> Result<()> {
         loop {
             let packet = client.next().await?;
             if matches!(packet.metadata.opcode, PacketOpcode::Text(_)) {
+                ensure!(
+                    packet.content.encoded_body.is_none(),
+                    "Connection payload exposed to the UI"
+                );
                 continue;
             }
             if packet.metadata.packet_type == PacketType::Outgoing {
@@ -380,7 +411,23 @@ async fn cs16_local_hltv() -> Result<()> {
                 );
                 if key == "SVC_SERVERINFO" {
                     maps.push(row[key]["level"].clone());
-                    eprintln!("HLTV map {}", row[key]["level"]);
+                    own_slot = row[key]["slot"].as_u64().map(|s| s + 1);
+                    joined = false;
+                    stationary = 0;
+                    position = Value::Null;
+                    eprintln!("{team:?} map {} slot {own_slot:?}", row[key]["level"]);
+                }
+                if team.is_player() {
+                    if key == "SVC_RESOURCELIST" {
+                        eprintln!(
+                            "Server checks {}",
+                            row[key]["checks"].as_array().unwrap().len()
+                        );
+                    }
+                    if key == "TeamInfo" && row[key]["player_id"].as_u64() == own_slot {
+                        joined =
+                            row[key]["team"] == if team == Team::Ct { "CT" } else { "TERRORIST" };
+                    }
                 }
                 if key == "TextMsg"
                     && let Some(token) = row[key]["token"]
@@ -428,6 +475,30 @@ async fn cs16_local_hltv() -> Result<()> {
                 observations.push(observation(&packet));
                 captured += 1;
             }
+            if joined
+                && commands
+                    .iter()
+                    .any(|c| c.get("SVC_DELTAPACKETENTITIES").is_some())
+            {
+                let context = client.context.read().await;
+                let own = (source.list)(&context)
+                    .into_iter()
+                    .find(|obj| obj.kind == "Player" && Some(obj.id & 0xffff) == own_slot);
+                if let Some(card) = own.and_then(|obj| (source.inspect)(&context, obj.id))
+                    && card["local_player"] == true
+                    && card["hltv"] == false
+                    && card["scoreboard"]["dead"] == false
+                    && card["position"].is_array()
+                {
+                    if position != card["position"] {
+                        stationary = 0;
+                        position = card["position"].clone();
+                    }
+                    stationary += 1;
+                } else {
+                    stationary = 0;
+                }
+            }
             if ready.is_some_and(|t| t.elapsed() >= Duration::from_secs(duration)) {
                 break;
             }
@@ -446,6 +517,17 @@ async fn cs16_local_hltv() -> Result<()> {
             .unwrap_or_default()
     );
     result??;
+    ensure!(
+        !team.is_player() || joined,
+        "Server did not confirm the requested team"
+    );
+    if team.is_player() {
+        eprintln!("Player {team:?} stationary for {stationary} updates at {position}");
+        ensure!(
+            stationary >= 10,
+            "No stationary living player after team selection"
+        );
+    }
     ensure!(
         maps.len() >= expected_maps,
         "Expected to observe {expected_maps} map(s)"

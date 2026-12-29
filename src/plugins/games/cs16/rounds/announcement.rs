@@ -24,6 +24,13 @@ command_handler!(|d, s, game| {
     }
     row["arguments"] = json!(args);
     let token = msg.token.string();
+    if msg.destination == 4
+        && let Some(reason) = crate::plugins::games::cs16::teams::Join::restriction(token.trim())
+    {
+        row["team_restriction"] = json!(reason);
+        game.joining.reject(reason, &mut s.response);
+        return Ok(row);
+    }
     if !super::types::radio_text(s, &mut row, token.trim(), &args) {
         if let Some(phrase) = super::types::radio_phrase(&token) {
             row["radio"] = json!(phrase);

@@ -5,7 +5,7 @@ use anyhow::ensure;
 use binrw::BinRead;
 use serde::Serialize;
 
-// HLDS SV_SendServerinfo_internal begins a new map generation. The proxy
+// HLDS SV_SendServerinfo_internal begins a new map generation. The local
 // slot is zero-based, unlike the entity numbers in subsequent snapshots.
 #[derive(BinRead, Serialize, FieldsMetadata)]
 #[br(little)]
@@ -43,8 +43,11 @@ command_handler!(|d, s| {
         "Invalid GoldSrc player slots"
     );
     s.reset();
+    // A fresh generation may arrive without a prior stufftext reconnect.
+    s.response.reconnect = true;
     s.generation = info.generation;
     s.max_clients = info.max_clients;
+    s.local_slot = u16::from(info.slot) + 1;
     s.level = info.level.string();
     s.map_crc = super::super::munge::map_crc(info.encoded_map_crc, info.slot);
     s.spawn_crc = super::super::munge::spawn_crc(s.map_crc, info.generation);

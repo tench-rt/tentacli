@@ -4,6 +4,12 @@ const CHANNEL: [u8; 16] = [
     0x05, 0x61, 0x7a, 0xed, 0x1b, 0xca, 0x0d, 0x9b, 0x4a, 0xf1, 0x64, 0xc7, 0xb5, 0x8e, 0xdf, 0xa0,
 ];
 
+// COM_Munge uses table 1 and the full sequence or spawn count inside
+// clc_move and clc_fileconsistency, before the outer COM_Munge2 pass.
+const COMMAND: [u8; 16] = [
+    0x7a, 0x64, 0x05, 0xf1, 0x1b, 0x9b, 0xa0, 0xb5, 0xca, 0xed, 0x61, 0x0d, 0x4a, 0xdf, 0x8e, 0xc7,
+];
+
 fn mask(i: usize, table: &[u8]) -> u32 {
     u32::from_le_bytes(std::array::from_fn(|j| {
         0xa5 | ((j << j) | j) as u8 | table[(i + j) & 15]
@@ -11,10 +17,17 @@ fn mask(i: usize, table: &[u8]) -> u32 {
 }
 
 pub fn encode(data: &mut [u8], sequence: u8) {
-    let seq = u32::from(sequence);
+    transform(data, u32::from(sequence), &CHANNEL);
+}
+
+pub fn command(data: &mut [u8], sequence: u32) {
+    transform(data, sequence, &COMMAND);
+}
+
+fn transform(data: &mut [u8], seq: u32, table: &[u8; 16]) {
     for (i, chunk) in data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let word = u32::from_le_bytes(*chunk);
-        *chunk = ((word ^ !seq).swap_bytes() ^ mask(i, &CHANNEL) ^ seq).to_le_bytes();
+        *chunk = ((word ^ !seq).swap_bytes() ^ mask(i, table) ^ seq).to_le_bytes();
     }
 }
 

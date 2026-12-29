@@ -120,6 +120,7 @@ async fn cs16_live_and_recorded_tui() -> anyhow::Result<()> {
                 connection: Connection {
                     host: format!("127.0.0.1:{port}"),
                     name: "Tentacli TUI".into(),
+                    team: Default::default(),
                     password: String::new(),
                 },
             };

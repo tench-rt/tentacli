@@ -5,6 +5,19 @@ pub(super) fn collect(name: &str, item: &Record<'_>, out: &mut PacketActivity) {
     let label = item.label();
     let event = match name {
         "SVC_SERVERINFO" => item.event("MAP", row["level"].as_str().unwrap_or_default(), "level"),
+        "SVC_CLIENTDATA" => {
+            let (Some(coords), Some(id)) = (position(row), row["object_id"].as_u64()) else {
+                return;
+            };
+            let field = ["origin[0]", "origin[1]", "origin[2]"]
+                .into_iter()
+                .find(|key| row["fields"].get(*key).is_some())
+                .map(|axis| format!("fields/{axis}"))
+                .unwrap_or_else(|| "from".into());
+            let mut movement = item.event("MOVEMENT", format!("{label} · {coords}"), &field);
+            movement.group_by("MOVEMENT", id, label.into(), Some(coords));
+            movement
+        }
         "SVC_UPDATEUSERINFO" => {
             let Some(id) = row["object_id"].as_u64() else {
                 return;

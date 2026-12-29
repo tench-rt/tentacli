@@ -36,6 +36,7 @@ command_handler!(|d, s| {
     s.baselines = Arc::new(baselines);
     s.instanced = Arc::new(instances);
     s.frames.clear();
+    s.client_frames.clear();
     s.want_full = true;
     Ok(json!({"baselines":entries,"instance_count":count,"instances":values}))
 });

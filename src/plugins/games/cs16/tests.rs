@@ -1,3 +1,5 @@
+mod client_mode;
+
 use super::*;
 use fixtures::*;
 use opcodes::{Connectionless, Service as Op, UserMessage};

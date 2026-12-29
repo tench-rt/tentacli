@@ -19,7 +19,7 @@ impl PacketHandler for Handler {
         // "new" is the first reliable command on the sequenced channel.
         types::text(packet, "connection");
         let mut ctx = context.write().await;
-        let live = ctx.get_mut::<Live>().context("No HLTV connection")?;
+        let live = ctx.get_mut::<Live>().context("No GoldSrc connection")?;
         if live.phase != Phase::Connecting {
             return Ok(vec![]);
         }
