@@ -4,14 +4,14 @@ Tentacli is a Rust framework for exploring game network protocols. It connects d
 
 ## Supported protocols
 
-| Game | Version or protocol | Transport | Cargo feature | How Tentacli joins |
-| --- | --- | --- | --- | --- |
-| [**WoW WotLK**](src/plugins/games/wow/wotlk/PROTOCOL.md) | 3.3.5a · build 12340 | TCP | [`wow-wotlk`](src/plugins/games/wow/wotlk/connection.toml) | Login server, then realm |
-| [**Ultima Online Classic**](src/plugins/games/uo/PROTOCOL.md#connecting-to-a-shard) | 7.0.115.0 | TCP | [`uo`](src/plugins/games/uo/connection.toml) | Unencrypted shard connection |
-| [**OpenArena**](src/plugins/games/openarena/PROTOCOL.md) | 71 · 68 (legacy) | UDP | [`oa`](src/plugins/games/openarena/connection.toml) | Spectator |
-| [**Barony**](src/plugins/games/barony/README.md) | v5.0.2 | UDP | [`barony`](src/plugins/games/barony/connection.toml) | One Direct-IP lobby slot |
-| [**Mindustry**](src/plugins/games/mindustry/) | v8 · build 160.9 | TCP + UDP | [`mindustry`](src/plugins/games/mindustry/connection.toml) | One player slot, no controls |
-| [**Terraria**](src/plugins/games/terraria/) | PC 1.4.6.2 · `Terraria329` | TCP | [`terraria`](src/plugins/games/terraria/connection.toml) | One player slot at spawn |
+| Game | Version / protocol | Transport | Connection |
+| --- | --- | --- | --- |
+| [**WoW WotLK**](src/plugins/games/wow/wotlk/PROTOCOL.md) | 3.3.5a (12340) | TCP | [Login → realm](src/plugins/games/wow/wotlk/connection.toml) |
+| [**UO Classic**](src/plugins/games/uo/PROTOCOL.md#connecting-to-a-shard) | 7.0.115.0 | TCP | [Unencrypted shard](src/plugins/games/uo/connection.toml) |
+| [**OpenArena**](src/plugins/games/openarena/PROTOCOL.md) | 71 / 68 (legacy) | UDP | [Spectator](src/plugins/games/openarena/connection.toml) |
+| [**Barony**](src/plugins/games/barony/README.md) | v5.0.2 | UDP | [Direct IP lobby](src/plugins/games/barony/connection.toml) |
+| [**Mindustry**](src/plugins/games/mindustry/) | v8 (160.9) | TCP + UDP | [One player slot](src/plugins/games/mindustry/connection.toml) |
+| [**Terraria**](src/plugins/games/terraria/) | PC 1.4.6.2 (329) | TCP | [One slot at spawn](src/plugins/games/terraria/connection.toml) |
 
 ![Filtering packets by GUID and tracking an NPC in Tentacli's Object Viewer and Object Observer](https://github.com/user-attachments/assets/75445232-e7ce-4ebf-b109-a9a29fc2fffe)
 
