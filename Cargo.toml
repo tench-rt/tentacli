@@ -34,6 +34,7 @@ binrw = "0.14.1"
 bitflags = { version = "2.9.4", optional = true }
 bitflags-extras = "0.1.0"
 byteorder = "1.5.0"
+cesu8 = { version = "1.1", optional = true }
 cfg-if = "1.0.0"
 chrono = "0.4"
 colored = { version = "3.0.0", optional = true }
@@ -46,6 +47,7 @@ flate2 = { version = "1.0.24", optional = true }
 futures = "0.3.31"
 hmac-sha = { version = "0.6.1", optional = true }
 inventory = "0.3"
+lz4_flex = { version = "0.12", default-features = false, features = ["std", "safe-decode", "checked-decode"], optional = true }
 md4 = { version = "0.10", optional = true }
 memchr = { version = "2.7.4", optional = true }
 meta-packet = "0.1.0"
@@ -76,6 +78,7 @@ default-dbg = ["wow-wotlk", "dbg-ui"]
 
 # Game plugins
 barony = []
+mindustry = ["flate2", "dep:crc32fast", "dep:lz4_flex", "dep:cesu8", "rand"] # Mindustry
 oa = ["rand", "dep:md4", "dep:zip", "flate2"] # OpenArena
 uo = ["flate2", "dep:crc32fast", "dep:tempfile"] # Ultima Online
 wow-wotlk = ["bitflags", "flate2", "sha-1", "hmac-sha", "rand", "num-bigint"] # World of Warcraft: Wrath of the Lich King

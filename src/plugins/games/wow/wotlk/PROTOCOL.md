@@ -18,7 +18,7 @@ TENTACLI_CONFIG_DIR="$HOME/.config/tentacli" cargo run
 Tentacli authenticates on `login` and connects to the selected realm on `world`.
 Under `[autoselect]`, leave `realm_name` and `character_name` empty to choose
 in the TUI, or use regular expressions such as `^MyRealm$` for an exact match.
-See [reconnect settings](../../../../client/RECONNECTING.md#wotlk).
+See the `[reconnect]` section in [connection.toml](connection.toml).
 
 ## Following an object
 

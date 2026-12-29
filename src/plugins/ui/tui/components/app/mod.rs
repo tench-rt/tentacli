@@ -22,6 +22,7 @@ mod save;
     test,
     any(
         feature = "barony",
+        feature = "mindustry",
         feature = "uo",
         feature = "wow-wotlk",
         feature = "oa"
@@ -317,6 +318,7 @@ impl App {
         test,
         any(
             feature = "barony",
+            feature = "mindustry",
             feature = "uo",
             feature = "oa",
             feature = "wow-wotlk"

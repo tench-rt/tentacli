@@ -17,7 +17,8 @@ jobs:
           - wow-wotlk,tui
           - uo,tui
           - oa,tui
-          - wow-wotlk,uo,oa,tui
+          - mindustry,tui,replay
+          - wow-wotlk,uo,oa,barony,mindustry,tui
 
     steps:
       - uses: actions/checkout@v6
