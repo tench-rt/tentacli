@@ -401,7 +401,13 @@ impl EventTracker {
                 }
                 false
             }
-            _ if let Some(uid) = n(v, "uid") => {
+            _ => self.observe_update(op, v),
+        }
+    }
+
+    fn observe_update(&mut self, op: &str, v: &mut Value) -> bool {
+        match n(v, "uid") {
+            Some(uid) => {
                 if self.removed.contains(&uid) {
                     v["stale_entity_update"] = true.into();
                     return false;
@@ -477,7 +483,7 @@ impl EventTracker {
                 self.describe_entity(v, uid);
                 changed
             }
-            _ => {
+            None => {
                 let slot = match op {
                     Opcode::UPHP
                     | Opcode::UPMP

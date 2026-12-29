@@ -26,9 +26,10 @@ pub fn checksum(bytes: &[u8]) -> i32 {
 
 // Com_BlockChecksum folds the four little-endian words of the MD4 digest.
 pub fn block_checksum(digest: &[u8]) -> i32 {
-    digest.chunks_exact(4).fold(0, |sum, word| {
-        sum ^ i32::from_le_bytes(word.try_into().unwrap())
-    })
+    let (words, _) = digest.as_chunks::<4>();
+    words
+        .iter()
+        .fold(0, |sum, &word| sum ^ i32::from_le_bytes(word))
 }
 
 impl Pak {

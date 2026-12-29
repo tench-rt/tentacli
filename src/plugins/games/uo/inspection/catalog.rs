@@ -168,9 +168,10 @@ impl Catalog {
     fn read_hues(&mut self, bytes: &[u8]) {
         // Each group has a four-byte header followed by eight palette entries.
         // On the wire palette IDs start at 1. Zero preserves the original art.
-        let entries = bytes
-            .chunks_exact(708)
-            .flat_map(|group| group[4..].chunks_exact(88));
+        let (groups, _) = bytes.as_chunks::<708>();
+        let entries = groups
+            .iter()
+            .flat_map(|group| group[4..].as_chunks::<88>().0);
         for (index, entry) in entries.take(0x7fff).enumerate() {
             let bytes = entry[68..].split(|b| *b == 0).next().unwrap_or_default();
             if let Ok(name) = std::str::from_utf8(bytes)

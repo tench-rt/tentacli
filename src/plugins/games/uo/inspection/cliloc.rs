@@ -146,9 +146,10 @@ fn decompress(input: &[u8]) -> Option<Vec<u8>> {
     }
 
     let (header, ranks) = data.split_at_checked(1024)?;
+    let (words, _) = header.as_chunks::<4>();
     let mut counts = [0usize; 256];
-    for (count, bytes) in counts.iter_mut().zip(header.chunks_exact(4)) {
-        *count = u32::from_le_bytes(bytes.try_into().ok()?) as usize;
+    for (count, &word) in counts.iter_mut().zip(words) {
+        *count = u32::from_le_bytes(word) as usize;
     }
     let mut order: [usize; 256] = std::array::from_fn(|i| i);
     order.sort_by_key(|&i| Reverse(counts[i]));

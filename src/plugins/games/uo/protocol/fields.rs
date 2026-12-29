@@ -38,14 +38,15 @@ impl Text {
             let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
             return Ok(String::from_utf8_lossy(&bytes[..end]).into_owned());
         }
-        ensure!(bytes.len().is_multiple_of(2), "Odd UTF-16 byte count");
-        let units = bytes
-            .chunks_exact(2)
-            .map(|pair| {
+        let (pairs, remainder) = bytes.as_chunks::<2>();
+        ensure!(remainder.is_empty(), "Odd UTF-16 byte count");
+        let units = pairs
+            .iter()
+            .map(|&pair| {
                 if matches!(self, Self::Little) {
-                    u16::from_le_bytes([pair[0], pair[1]])
+                    u16::from_le_bytes(pair)
                 } else {
-                    u16::from_be_bytes([pair[0], pair[1]])
+                    u16::from_be_bytes(pair)
                 }
             })
             .take_while(|&unit| unit != 0);

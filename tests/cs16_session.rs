@@ -32,6 +32,7 @@ struct Client {
 }
 
 impl Client {
+    #[cfg(all(feature = "recording", feature = "replay"))]
     fn start(host: String, password: &str, ctx: CtxMap) -> Result<Self> {
         Self::start_as(host, password, ctx, Team::Spectator)
     }
