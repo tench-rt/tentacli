@@ -153,7 +153,7 @@ impl Objects {
             .border_style(Style::new().fg(DIVIDER));
         let area = block.inner(rect);
         frame.render_widget(block, rect);
-        if area.width < 40 || area.height < 8 {
+        if area.width < 26 || area.height < 8 {
             frame.render_widget(
                 Paragraph::new("Resize terminal · Esc to close").centered(),
                 area,
@@ -189,6 +189,15 @@ impl Objects {
     }
 
     fn render_tabs(&self, frame: &mut Frame, area: Rect, group: Group, markers: bool) {
+        if area.width < 40 {
+            let title = match group {
+                Group::Observer => " Object Observer ",
+                Group::Exclusions => " Excluded ",
+                _ => " Object Viewer ",
+            };
+            frame.render_widget(Line::from(tab(title, true, markers)).centered(), area);
+            return;
+        }
         let short = area.width < 55;
         let excluded = group == Group::Exclusions;
         let count = self.exclusions.len();
@@ -327,6 +336,12 @@ impl Objects {
                 .bold(),
         ];
         let searching = editing || !self.search.is_empty();
+        if summary.width < 44 {
+            info.clear();
+            if !searching {
+                info.push(Span::raw(format!("{}  ", self.kind.unwrap_or("All"))).fg(HEADER_FG));
+            }
+        }
         if searching {
             info.push(
                 Span::raw(format!(
@@ -374,13 +389,18 @@ impl Objects {
         } else {
             10
         };
-        let mut widths = vec![
-            Constraint::Length(2),
-            Constraint::Length(id_width),
+        let show_id = table.width >= id_width + 28;
+        let mut widths = vec![Constraint::Length(2)];
+        let mut titles = vec![""];
+        if show_id {
+            widths.push(Constraint::Length(id_width));
+            titles.push("ID");
+        }
+        widths.extend([
             Constraint::Length(if table.width < 54 { 9 } else { 14 }),
             Constraint::Fill(1),
-        ];
-        let mut titles = vec!["", "ID", "Type", "Name"];
+        ]);
+        titles.extend(["Type", "Name"]);
         if wide {
             widths.push(Constraint::Length((table.width / 3).clamp(25, 45)));
             titles.push("Position (X, Y, Z)");
@@ -407,21 +427,24 @@ impl Objects {
                         Span::raw(if active { "›" } else { " " }).white().bold(),
                         Span::raw(if pin { "◆" } else { " " }).fg(PIN_FG),
                     ]);
-                    let id = Cell::from(format!("0x{:08X}", object.id));
-                    let mut cells = vec![
-                        Cell::from(marker),
-                        if self.filter == Some(row.key()) {
+                    let mut cells = vec![Cell::from(marker)];
+                    if show_id {
+                        let id = Cell::from(format!("0x{:08X}", object.id));
+                        cells.push(if self.filter == Some(row.key()) {
                             id.style(match_style())
                         } else {
                             id
-                        },
-                        Cell::from(Span::styled(object.kind, object_style(object.kind, false))),
-                        Cell::from(if object.name.is_empty() {
-                            "—"
-                        } else {
-                            &object.name
-                        }),
-                    ];
+                        });
+                    }
+                    cells.push(Cell::from(Span::styled(
+                        object.kind,
+                        object_style(object.kind, false),
+                    )));
+                    cells.push(Cell::from(if object.name.is_empty() {
+                        "—"
+                    } else {
+                        &object.name
+                    }));
                     if wide {
                         cells.push(object.position.map_or_else(
                             || Cell::from("—").fg(MUTED),
@@ -522,6 +545,7 @@ impl Objects {
                 } else {
                     Span::raw("Pins paused · E to review exclusions").fg(EXCLUDED_FG)
                 })
+                .wrap(Wrap { trim: true })
                 .centered(),
                 body,
             );
@@ -580,7 +604,11 @@ impl Objects {
             path_height(&field.path, state_width).max(value_height(&field.value, value_width))
         }));
         let history_inner = self.history_area.width.saturating_sub(4);
-        let time_width = if history_inner >= 64 { 12 } else { 8 };
+        let time_width = match history_inner {
+            0..=29 => 0,
+            30..=63 => 8,
+            _ => 12,
+        };
         let (event_width, change_width) = column_widths(
             history_inner.saturating_sub(time_width + 4),
             pin.rows().map(|(c, nested)| {
@@ -843,7 +871,7 @@ fn card(frame: &mut Frame, rect: Rect, title: &str, active: bool, rows: &Observe
     scrollbar(
         frame,
         Rect::new(rect.x, rect.y + 2, rect.width, rect.height - 3),
-        rows.offsets[start] + rows.crop,
+        rows.offsets[start] + rows.crop(),
         rows.offsets[total],
     );
     area.inner(Margin {

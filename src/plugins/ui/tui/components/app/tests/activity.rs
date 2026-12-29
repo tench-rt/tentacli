@@ -301,6 +301,16 @@ async fn activity_keeps_the_selected_field_visible_after_wrapped_commands() {
     }
     let last = draw(&mut app, 200, 21);
     assert!(last.contains("LAST_FIELD"), "{last}");
+    keys(&mut app, &[KeyCode::Tab, KeyCode::F(3)]).await;
+    for (width, height) in [(47, 10), (200, 30), (90, 14)] {
+        let resized = draw(&mut app, width, height);
+        assert!(
+            resized.lines().nth(1).unwrap().contains("ITEM_PICKUP"),
+            "{resized}"
+        );
+    }
+    keys(&mut app, &[KeyCode::F(3), KeyCode::BackTab]).await;
+    assert_eq!(draw(&mut app, 200, 21), last);
     // The title scrolls away, the selected HEX byte stays highlighted.
     assert_eq!(highlighted(&mut app, MATCH_BG), "12");
     assert_eq!(

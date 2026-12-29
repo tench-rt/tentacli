@@ -17,7 +17,6 @@ use crate::plugins::ui::tui::components::app::OutputItem;
 use crate::plugins::ui::tui::components::list::ItemType;
 use crate::plugins::ui::tui::components::objects::{Exclusions, Objects};
 use crate::plugins::ui::tui::components::shortcuts::{INSPECT, Shortcut, hints, shortcut};
-use crate::plugins::ui::tui::layout::{Values, split_vertical};
 use crate::plugins::ui::tui::settings::Settings;
 use crate::plugins::ui::tui::theme::{
     EXCLUDED_FG, HEADER_BG, MATCH_BG, MUTED, PANEL_BG, PIN_FG, RECORD_BG, TITLE_BG, TITLE_FG,
@@ -43,7 +42,6 @@ pub struct Selection {
     pub activity: Option<Activity>,
     pub scope: DetailScope,
 }
-const STATS_BLOCK_HEIGHT: u16 = 3;
 
 pub struct LogViewer {
     pub history: History,
@@ -63,6 +61,7 @@ impl LogViewer {
     pub fn can_toggle(&self) -> bool {
         self.activity.available
     }
+
     pub fn in_activity(&self) -> bool {
         self.activity.enabled
     }
@@ -118,6 +117,10 @@ impl LogViewer {
         self.selected()
     }
 
+    pub fn pause(&mut self) {
+        self.history.pause(self.activity.enabled as usize);
+    }
+
     pub fn navigate(&mut self, code: KeyCode) -> bool {
         self.history
             .navigate(self.activity.enabled as usize, code, &self.activity)
@@ -164,7 +167,7 @@ impl LogViewer {
             || (named && self.in_activity())
     }
 
-    pub fn shortcuts(&self) -> Vec<Shortcut> {
+    pub fn shortcuts(&self, show_hex: bool) -> Vec<Shortcut> {
         let mut keys = Vec::new();
         if self.can_toggle() {
             keys.push(if self.in_activity() {
@@ -182,7 +185,12 @@ impl LogViewer {
             shortcut("↑↓", "Browse").explain("Previous or next entry"),
             shortcut("T", "Time").explain("Jump to a time or filter by range"),
             shortcut("Home/End", "First/last").explain("First entry or follow latest"),
-            INSPECT.hint_if(false),
+            if show_hex {
+                INSPECT
+            } else {
+                INSPECT.explain("Inspect JSON")
+            }
+            .hint_if(false),
         ]);
         if self.in_activity() {
             keys.insert(
@@ -190,7 +198,12 @@ impl LogViewer {
                 shortcut("Enter", "Expand/fold").explain("Group by action, then by object"),
             );
             keys.push(shortcut("←", "Parent").explain("Return to the parent or fold this group"));
-            keys.insert(3, shortcut("PgUp/Dn", "Scroll HEX"));
+            if show_hex {
+                keys.insert(
+                    3,
+                    shortcut("PgUp/Dn", "Scroll HEX").explain("Scroll HEX when visible"),
+                );
+            }
             if let Some(subject) = self.history.group_subject() {
                 keys.insert(
                     2,
@@ -215,52 +228,35 @@ impl LogViewer {
         }
     }
 
-    fn make_item(item_type: ItemType, text: String, local_time: String) -> ListItem<'static> {
-        let text = match item_type {
-            ItemType::Message(MsgType::Success) => format!("[DONE]: {text}"),
-            ItemType::Message(MsgType::Error) => format!("[FAIL]: {text}"),
-            ItemType::Message(MsgType::Info) => format!("[INFO]: {text}"),
-            ItemType::Packet(PacketType::Incoming) => format!("[RECV]: {text}"),
-            ItemType::Packet(PacketType::Outgoing) => format!("[SEND]: {text}"),
+    fn make_item(
+        item_type: ItemType,
+        text: String,
+        local_time: Option<String>,
+    ) -> ListItem<'static> {
+        let (prefix, short, color) = match item_type {
+            ItemType::Message(MsgType::Success) => ("[DONE]:", "✓", Color::Green),
+            ItemType::Message(MsgType::Error) => ("[FAIL]:", "!", Color::Red),
+            ItemType::Message(MsgType::Info) => ("[INFO]:", "i", Color::Gray),
+            ItemType::Packet(PacketType::Incoming) => ("[RECV]:", "↓", Color::Magenta),
+            ItemType::Packet(PacketType::Outgoing) => ("[SEND]:", "↑", Color::LightBlue),
         };
+        let prefix = if local_time.is_none() { short } else { prefix };
 
         ListItem::new(Line::from(vec![
             Span::styled(
-                local_time,
+                local_time.unwrap_or_default(),
                 Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
             ),
             Span::styled(
-                text,
-                Style::new()
-                    .fg(match item_type {
-                        ItemType::Message(MsgType::Success) => Color::Green,
-                        ItemType::Message(MsgType::Error) => Color::Red,
-                        ItemType::Message(MsgType::Info) => Color::Gray,
-                        ItemType::Packet(PacketType::Incoming) => Color::Magenta,
-                        ItemType::Packet(PacketType::Outgoing) => Color::LightBlue,
-                    })
-                    .add_modifier(Modifier::BOLD),
+                format!("{prefix} {text}"),
+                Style::new().fg(color).add_modifier(Modifier::BOLD),
             ),
         ]))
     }
 }
 
-impl LogViewer {
-    pub fn layout(rect: Rect) -> [Rect; 2] {
-        split_vertical(
-            rect,
-            Values::Mins([
-                rect.height.saturating_sub(STATS_BLOCK_HEIGHT),
-                STATS_BLOCK_HEIGHT,
-            ]),
-        )
-    }
-}
-
 impl UIComponent for LogViewer {
-    fn render(&mut self, frame: &mut Frame, rect: Rect, settings: &Settings) {
-        let [top, bottom] = Self::layout(rect);
-
+    fn render(&mut self, frame: &mut Frame, top: Rect, settings: &Settings) {
         let activity = self.activity.enabled;
         let count = self.history.count(activity as usize);
         let unit = match (activity, count) {
@@ -333,7 +329,10 @@ impl UIComponent for LogViewer {
                 .push(Span::raw(" Searching older pages… ").fg(MUTED));
         }
 
-        let instructions = hints(self.shortcuts(), top.width.saturating_sub(2));
+        let instructions = hints(
+            self.shortcuts(settings.layout.show_hex),
+            top.width.saturating_sub(2),
+        );
         let block = Block::bordered()
             .title(title)
             .title_bottom(instructions)
@@ -375,9 +374,12 @@ impl UIComponent for LogViewer {
             };
             frame.render_widget(Paragraph::new(text), area);
         } else {
-            let (items, selected) =
-                self.history
-                    .window(activity as usize, area.height as usize, &self.activity);
+            let (items, selected) = self.history.window(
+                activity as usize,
+                area.height as usize,
+                area.width < 42,
+                &self.activity,
+            );
             let mut list = List::new(items).highlight_style(
                 Style::new()
                     .fg(LIST_HIGHLIGHT_FG)
@@ -393,7 +395,11 @@ impl UIComponent for LogViewer {
                 &mut ListState::default().with_selected(selected),
             );
         }
+    }
+}
 
+impl LogViewer {
+    pub fn render_stats(&self, frame: &mut Frame, bottom: Rect) {
         let title = Line::from(
             Span::raw("STATS")
                 .fg(TITLE_FG)
@@ -413,17 +419,31 @@ impl UIComponent for LogViewer {
             self.format_count(ItemType::Packet(PacketType::Outgoing)),
         );
 
-        let paragraph = Paragraph::new(Line::from(vec![
+        let mut line = Line::from(vec![
             Span::styled(format!("[DONE]:{done} "), Style::new().fg(Color::Green)),
             Span::styled(format!("[FAIL]:{fail} "), Style::new().fg(Color::Red)),
             Span::styled(format!("[INFO]:{debg} "), Style::new().fg(Color::Gray)),
             Span::styled(format!("[RECV]:{recv} "), Style::new().fg(Color::Magenta)),
             Span::styled(format!("[SENT]:{sent}"), Style::new().fg(Color::LightBlue)),
-        ]))
-        .left_aligned()
-        .block(block);
-
-        frame.render_widget(paragraph, bottom);
+        ]);
+        let width = usize::from(block.inner(bottom).width);
+        if line.width() > width {
+            line = Line::default();
+            for (symbol, count, color) in [
+                ("↓", recv, Color::Magenta),
+                ("↑", sent, Color::LightBlue),
+                ("!", fail, Color::Red),
+                ("✓", done, Color::Green),
+                ("i", debg, Color::Gray),
+            ] {
+                let counter = Span::raw(format!("{symbol}{count} ")).fg(color);
+                if line.width() + counter.width() > width {
+                    break;
+                }
+                line.push_span(counter);
+            }
+        }
+        frame.render_widget(Paragraph::new(line).block(block), bottom);
     }
 }
 

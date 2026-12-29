@@ -44,12 +44,43 @@ impl Default for Observer {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Layout {
+    pub adaptive: bool,
+    pub show_hex: bool,
+    pub show_stats: bool,
+    #[serde(deserialize_with = "log_width")]
+    pub log_width_percent: u8,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Self {
+            adaptive: true,
+            show_hex: true,
+            show_stats: true,
+            log_width_percent: 40,
+        }
+    }
+}
+
+fn log_width<'de, D: serde::Deserializer<'de>>(input: D) -> Result<u8, D::Error> {
+    match u8::deserialize(input)? {
+        width @ 1..=99 => Ok(width),
+        _ => Err(serde::de::Error::custom(
+            "log_width_percent must be between 1 and 99",
+        )),
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     pub general: General,
     pub hex: Hex,
     pub object_observer: Observer,
+    pub layout: Layout,
 }
 
 impl Settings {
@@ -165,8 +196,17 @@ mod tests {
         assert!(config.warning.is_none());
         assert_eq!(config.saved.general.theme, Theme::Monochrome);
         assert_eq!(config.saved.object_observer.highlight_duration_ms, 4750);
+        assert_eq!(config.saved.layout, Layout::default());
         assert!(config.saved.object_observer.highlight_animation);
         assert!(!config.saved.general.additional_markers);
+        config.saved.write(&path).unwrap();
+        assert_eq!(SettingsFile::read(path.clone()).saved, config.saved);
+        fs::write(&path, "[layout]\nshow_hex = false\nlog_width_percent = 43").unwrap();
+        let config = SettingsFile::read(path.clone());
+        assert!(config.warning.is_none());
+        assert_eq!(config.saved.layout.log_width_percent, 43);
+        assert!(config.saved.layout.adaptive && config.saved.layout.show_stats);
+        assert!(!config.saved.layout.show_hex);
         config.saved.write(&path).unwrap();
         assert_eq!(SettingsFile::read(path.clone()).saved, config.saved);
         for bad in [
@@ -174,6 +214,8 @@ mod tests {
             "[general]\ntheme = 'neon'",
             "[object_observer]\nhighlight_duration_ms = -1",
             "[hex]\nhighlight_marker = true",
+            "[layout]\nlog_width_percent = 0",
+            "[layout]\nlog_width_percent = 100",
         ] {
             fs::write(&path, bad).unwrap();
             let config = SettingsFile::read(path.clone());

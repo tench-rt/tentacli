@@ -39,6 +39,7 @@ pub(super) struct ObserverRows {
     pub(super) offsets: Vec<usize>,
     pub(super) visible: std::ops::Range<usize>,
     pub(super) crop: usize,
+    cursor: usize,
     page: usize,
 }
 
@@ -67,14 +68,19 @@ impl ObserverRows {
         // A single value can be taller than the pane. Keep its field name
         // in place while the value scrolls, then resume normal row navigation.
         let end = end.max(start + 1).min(self.offsets.len() - 1);
-        if self.visible.start != start || self.page != page {
+        if self.cursor != cursor {
             self.crop = 0;
         }
-        self.crop = self
-            .crop
-            .min((self.offsets[end] - self.offsets[start]).saturating_sub(page));
+        self.cursor = cursor;
         self.page = page;
         self.visible = start..end;
+    }
+
+    // A taller window can fit the whole value. Keep the requested offset
+    // for when the original pane is restored.
+    pub(super) fn crop(&self) -> usize {
+        let height = self.offsets[self.visible.end] - self.offsets[self.visible.start];
+        self.crop.min(height.saturating_sub(self.page))
     }
 
     pub(super) fn height(&self, i: usize) -> u16 {
@@ -103,7 +109,7 @@ impl ObserverRows {
         let mut y = area.y + 1;
         for (i, value) in self.visible.clone().zip(values) {
             let rect = Rect::new(area.right() - width, y, width, self.height(i));
-            frame.render_widget(value.wrap(WRAP).scroll((self.crop as u16, 0)), rect);
+            frame.render_widget(value.wrap(WRAP).scroll((self.crop() as u16, 0)), rect);
             y += rect.height;
         }
     }
@@ -112,7 +118,7 @@ impl ObserverRows {
         if line >= self.page {
             return None;
         }
-        let offset = self.offsets.get(self.visible.start)? + self.crop + line;
+        let offset = self.offsets.get(self.visible.start)? + self.crop() + line;
         let row = self.offsets.partition_point(|&start| start <= offset) - 1;
         self.visible.contains(&row).then_some(row)
     }
@@ -130,6 +136,7 @@ impl ObserverRows {
             let overflow = (next - offset)
                 .saturating_sub(self.page)
                 .min(u16::MAX as usize);
+            self.crop = self.crop.min(overflow);
             match key {
                 KeyCode::Down | KeyCode::PageDown if self.crop < overflow => {
                     self.crop = (self.crop + step).min(overflow);

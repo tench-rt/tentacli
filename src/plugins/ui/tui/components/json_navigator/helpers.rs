@@ -1,3 +1,4 @@
+use crossterm::event::KeyCode;
 use ratatui::prelude::{Line, Span, Style, Stylize};
 
 use super::matches::Matches;
@@ -110,24 +111,71 @@ pub fn json_with_highlight<'a>(
     (lines, first.zip(last))
 }
 
-pub fn ensure_visible(scroll: &mut u16, start: usize, end: usize, view_height: usize) {
-    if view_height == 0 {
-        return;
-    }
+// Keep the requested position separate from the first row that fits this frame.
+// In HEX the anchor is a byte offset, so resizing cannot change it by rounding.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Scroll {
+    anchor: usize,
+    first: usize,
+    height: usize,
+    stride: usize,
+    manual: bool,
+}
 
-    let scroll_usize = *scroll as usize;
-
-    let span_h = end.saturating_sub(start) + 1;
-    if span_h > view_height {
-        if start < scroll_usize || start >= scroll_usize + view_height {
-            *scroll = start as u16;
+impl Scroll {
+    pub fn window(
+        &mut self,
+        total: usize,
+        height: usize,
+        stride: usize,
+        target: Option<(usize, usize)>,
+        center: bool,
+    ) -> usize {
+        let mut first = self.anchor / stride;
+        if !self.manual
+            && height > 0
+            && let Some((start, end)) = target
+        {
+            let rows = end - start + 1;
+            if center {
+                first = start.saturating_sub(height.saturating_sub(rows) / 2);
+            } else if start < first || (rows > height && start >= first.saturating_add(height)) {
+                first = start;
+            } else if rows <= height && end >= first.saturating_add(height) {
+                first = end + 1 - height;
+            }
         }
-        return;
+        self.stride = stride;
+        self.height = height;
+        self.first = first.min(total.saturating_sub(height));
+        self.first
     }
 
-    if start < scroll_usize {
-        *scroll = start as u16;
-    } else if end >= scroll_usize + view_height {
-        *scroll = (end + 1 - view_height) as u16;
+    pub fn reveal(&mut self) {
+        self.anchor = self.first.saturating_mul(self.stride);
+        self.manual = false;
+    }
+
+    pub fn hold(&mut self) {
+        self.reveal();
+        self.manual = true;
+    }
+
+    pub fn is_manual(&self) -> bool {
+        self.manual
+    }
+
+    pub fn navigate(&mut self, key: KeyCode) {
+        self.first = match key {
+            KeyCode::Up => self.first.saturating_sub(1),
+            KeyCode::Down => self.first.saturating_add(1),
+            KeyCode::PageUp => self.first.saturating_sub(self.height),
+            KeyCode::PageDown => self.first.saturating_add(self.height),
+            KeyCode::Home => 0,
+            KeyCode::End => usize::MAX,
+            _ => return,
+        };
+        self.anchor = self.first.saturating_mul(self.stride.max(1));
+        self.manual = true;
     }
 }

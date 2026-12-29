@@ -4,12 +4,6 @@ use std::fs;
 
 const SPACE: KeyCode = KeyCode::Char(' ');
 
-async fn keys(app: &mut App, keys: &[KeyCode]) {
-    for &code in keys {
-        input(app, code).await;
-    }
-}
-
 #[tokio::test]
 async fn settings_preview_is_reversible_even_after_scrolling_and_resizing() {
     use KeyCode::*;
@@ -266,7 +260,7 @@ async fn settings_keep_search_focus_and_do_not_accept_server_choices() {
     let mut app = app().await;
     keys(&mut app, &[Char('o'), Char('/'), Char('a')]).await;
     let search = buffer(&mut app, 120, 24);
-    keys(&mut app, &[F(2), Left, Down, SPACE]).await;
+    keys(&mut app, &[F(2), Right, Right, Down, SPACE]).await;
     let preview = draw(&mut app, 120, 24);
     assert!(preview.contains("[Object Observer]") && preview.contains("Highlight animation"));
     input(&mut app, Esc).await;
@@ -345,7 +339,7 @@ async fn settings_hold_the_current_packet_while_traffic_and_recording_continue()
 async fn settings_layout_handles_narrow_and_resized_terminals() {
     use KeyCode::*;
     let mut app = app().await;
-    keys(&mut app, &[F(2), Left]).await;
+    keys(&mut app, &[F(2), Right, Right]).await;
     for (width, height) in [
         (1, 1),
         (6, 3),
@@ -397,14 +391,14 @@ async fn settings_layout_handles_narrow_and_resized_terminals() {
         input(&mut app, Esc).await;
         assert!(app.dialog.is_some());
     }
-    input(&mut app, Right).await;
+    keys(&mut app, &[Right, Right]).await;
     let general = draw(&mut app, 66, 19);
     assert!(
         general.contains("[General]") && general.contains("Additional markers"),
         "{general}"
     );
     let mut empty = App::new("TENTACLI");
-    keys(&mut empty, &[F(2), Left]).await;
+    keys(&mut empty, &[F(2), Right]).await;
     let hex = draw(&mut empty, 70, 18);
     assert!(hex.contains("[HEX]") && !hex.contains("Object Observer"));
 }
