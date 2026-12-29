@@ -1,11 +1,15 @@
 mod destroy_payload;
+mod footprint;
 mod payload_dropped;
 mod picked_build_payload;
 mod picked_unit_payload;
 mod request_build_payload;
 mod request_drop_payload;
 mod request_unit_payload;
+mod tracking;
 mod unit_entered_payload;
+
+pub(super) use tracking::{Drops, clear_footprint, pickup, reconcile};
 
 use crate::client::prelude::*;
 use crate::plugins::games::mindustry::opcodes::Opcode;

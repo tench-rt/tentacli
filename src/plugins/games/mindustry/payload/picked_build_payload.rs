@@ -35,7 +35,11 @@ impl PacketHandler for Handler {
         if pickup.on_ground != 0 {
             decode::remove(packet, context, "building_id", "Building", "picked_up").await
         } else {
-            decode::describe(packet, context, None).await
+            let mut out = decode::describe(packet, context, None).await?;
+            if pickup.unit.tag == 2 && pickup.tile != u32::MAX {
+                out.push(super::tracking::take_stored(pickup.unit.id, pickup.tile));
+            }
+            Ok(out)
         }
     }
 }

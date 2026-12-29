@@ -3,6 +3,7 @@ use serde_json::{Value, json};
 use super::building;
 use super::inventory::resources;
 use super::network::Live;
+use super::payload;
 use super::world::World;
 use crate::client::prelude::*;
 
@@ -311,8 +312,33 @@ pub(super) fn apply(world: &mut World, row: &Value) {
     let Some(id) = row["object_id"].as_u64() else {
         return;
     };
+    if row["kind"] == "Unit"
+        && row["stale"] != true
+        && (row["payloads"].is_array()
+            || matches!(
+                row["change"].as_str(),
+                Some("destroyed" | "left" | "hidden" | "picked_up")
+            ))
+    {
+        payload::reconcile(world, id, row);
+    }
+    // A block snapshot confirms the drop even if every module is identical.
+    if id >> 32 == 1
+        && row["stale"] != true
+        && row["modules"].is_number()
+        && row["pending_carrier_id"].is_null()
+        && let Some(Value::Object(previous)) = world.objects.get_mut(&id)
+    {
+        previous.remove("pending_carrier_id");
+    }
     if row["change"] == "unchanged" {
         return;
+    }
+    if row["change"] == "picked_up" {
+        payload::pickup(world, row, id);
+    }
+    if id >> 32 == 1 && matches!(row["change"].as_str(), Some("destroyed" | "picked_up")) {
+        payload::clear_footprint(world, id);
     }
     if id >> 32 == 1
         && let Some(tile) = world.terrain.tile_mut(id as u32)

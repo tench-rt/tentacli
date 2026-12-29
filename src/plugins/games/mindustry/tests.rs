@@ -720,6 +720,164 @@ async fn mindustry_payload_pickups_distinguish_carrier_cargo_and_source() -> any
 }
 
 #[tokio::test]
+async fn mindustry_payload_drop_uses_last_building_and_reconciles_snapshots() -> anyhow::Result<()>
+{
+    use super::{
+        fixtures::{building_payload, carrier, drop_payload},
+        objects::building_id,
+        world::World,
+    };
+    let ctx = context().await?;
+    let source = Processors.object_source().unwrap();
+    process(&ctx, mining_world()).await?;
+    ctx.write()
+        .await
+        .get_mut::<World>()
+        .unwrap()
+        .content
+        .get_mut(&1)
+        .unwrap()
+        .push("container".into()); // Local content ID 12
+    // The top payload is a router. A second payload (a container) remains on board.
+    let cargo = || vec![building_payload(12), building_payload(10)];
+    process(&ctx, carrier(71, cargo())).await?;
+    let tile = 2 << 16 | 1;
+    let id = building_id(tile);
+    let packet = process(&ctx, drop_payload(71, 15.75, 8.25)).await?;
+    let data: Value = serde_json::from_str(&packet.content.json)?;
+    {
+        let guard = ctx.read().await;
+        let world = guard.get::<World>().unwrap();
+        assert_eq!(world.terrain.block(tile), Some(10));
+        assert!(world.logistics.contains(&id));
+        let router = (source.inspect)(&guard, id).unwrap();
+        assert_eq!(router["name"], "router");
+        assert_eq!(router["rotation"], 3);
+        assert_eq!(router["team"], 1);
+        assert_eq!(router["items"][0]["amount"], 4);
+        assert_eq!((source.inspect)(&guard, 71).unwrap()["payload_count"], 1);
+        assert!(source.mentions(&data, id));
+        assert_eq!(data["x"], 15.75); // Wire coordinates remain separate from the tile.
+        let stack = (source.list)(&guard)
+            .into_iter()
+            .find(|r| r.kind == "ItemStack")
+            .unwrap();
+        let event = &Processors.activity_source().unwrap()(&packet).events[0];
+        assert!(event.objects.contains(&stack.id));
+        assert!(event.objects.contains(&71));
+        assert!(packet.field_bits(&event.path).is_some());
+    }
+
+    // One stale UDP update cannot undo the drop. A second observation
+    // of the same cargo contradicts the prediction.
+    process(&ctx, carrier(71, cargo())).await?;
+    assert!((source.inspect)(&*ctx.read().await, id).is_some());
+    process(&ctx, carrier(71, cargo())).await?;
+    assert!((source.inspect)(&*ctx.read().await, id).is_none());
+    assert_eq!(
+        ctx.read().await.get::<World>().unwrap().terrain.block(tile),
+        Some(0)
+    );
+    process(&ctx, drop_payload(71, 16., 8.)).await?;
+    process(&ctx, carrier(71, vec![building_payload(12)])).await?;
+    assert!((source.inspect)(&*ctx.read().await, id).is_some());
+
+    // Even-sized blocks use a half-tile offset. Reject footprints crossing the edge.
+    process(&ctx, drop_payload(71, 12., 12.)).await?;
+    assert!((source.inspect)(&*ctx.read().await, building_id(1 << 16 | 1)).is_none());
+    process(&ctx, drop_payload(71, 4., 4.)).await?;
+    let guard = ctx.read().await;
+    assert_eq!(
+        (source.inspect)(&guard, building_id(0)).unwrap()["name"],
+        "container"
+    );
+    assert_eq!((source.inspect)(&guard, 71).unwrap()["payload_count"], 0);
+    for cell in [0, 1, 1 << 16, 1 << 16 | 1] {
+        assert_eq!(guard.get::<World>().unwrap().terrain.block(cell), Some(12));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn mindustry_block_snapshot_confirms_dropped_inventory() -> anyhow::Result<()> {
+    use super::{
+        fixtures::{building_payload, carrier, drop_payload},
+        objects::building_id,
+    };
+    let ctx = context().await?;
+    let source = Processors.object_source().unwrap();
+    process(&ctx, mining_world()).await?;
+    let router = building_payload(10);
+    let loaded = || carrier(71, vec![router.clone()]);
+    process(&ctx, loaded()).await?;
+    for x in [f32::NAN, f32::INFINITY, -20.0] {
+        process(&ctx, drop_payload(71, x, 0.)).await?;
+    }
+    assert_eq!(
+        (source.inspect)(&*ctx.read().await, 71).unwrap()["payload_count"],
+        1
+    );
+    process(&ctx, drop_payload(71, 0., 0.)).await?;
+
+    // A block reply has tile and block IDs, then the building body without
+    // the payload's presence, tag, block and revision fields.
+    let mut record = 0u32.to_be_bytes().to_vec();
+    record.extend(10u16.to_be_bytes());
+    record.extend(&router[5..]);
+    let mut body = 1u16.to_be_bytes().to_vec();
+    body.extend((record.len() as u16).to_be_bytes());
+    body.extend(record);
+    let packet = process(&ctx, frame(Opcode::BLOCK_SNAPSHOT, &body)).await?;
+    let data: Value = serde_json::from_str(&packet.content.json)?;
+    assert!(data["buildings"][0]["stale"].is_null());
+    for _ in 0..2 {
+        process(&ctx, loaded()).await?;
+    }
+    let confirmed = (source.inspect)(&*ctx.read().await, building_id(0)).unwrap();
+    assert!(confirmed.get("pending_carrier_id").is_none());
+    assert_eq!(confirmed["items_source"], "BLOCK_SNAPSHOT");
+    Ok(())
+}
+
+#[tokio::test]
+async fn mindustry_payload_drop_moves_a_picked_conveyor_between_snapshots() -> anyhow::Result<()> {
+    use super::{
+        fixtures::{carrier, drop_payload, logistics, transport_tiles},
+        objects::building_id,
+        world::World,
+    };
+    let ctx = context().await?;
+    let source = Processors.object_source().unwrap();
+    process(&ctx, mining_world()).await?;
+    for wire in transport_tiles() {
+        process(&ctx, wire).await?;
+    }
+    process(&ctx, logistics(&[0, 1], None)).await?;
+    process(&ctx, carrier(71, vec![])).await?;
+    let pickup = [2, 0, 0, 0, 71, 0, 0, 0, 0, 1]; // Carrier, tile (0,0), ground
+    process(&ctx, frame(Opcode::PICKED_BUILD_PAYLOAD, &pickup)).await?;
+    // The first drop is over another building. It must not overwrite the conduit.
+    process(&ctx, drop_payload(71, 8., 0.)).await?;
+    assert_eq!(
+        (source.inspect)(&*ctx.read().await, building_id(1 << 16)).unwrap()["name"],
+        "conduit"
+    );
+    process(&ctx, drop_payload(71, 8., 8.)).await?;
+    process(&ctx, drop_payload(71, 16., 8.)).await?; // Nothing left to drop
+    let guard = ctx.read().await;
+    let world = guard.get::<World>().unwrap();
+    let dest = building_id(1 << 16 | 1);
+    assert!(!world.logistics.contains(&building_id(0)));
+    assert!(world.logistics.contains(&dest));
+    let belt = (source.inspect)(&guard, dest).unwrap();
+    assert_eq!(belt["belt"][1]["name"], "lead");
+    assert_eq!(belt["tile_x"], 1);
+    assert_eq!(belt["tile_y"], 1);
+    assert!((source.inspect)(&guard, building_id(2 << 16 | 1)).is_none());
+    Ok(())
+}
+
+#[tokio::test]
 async fn mindustry_core_resources_follow_content_and_wave_changes() -> anyhow::Result<()> {
     use super::world::World;
     let ctx = context().await?;

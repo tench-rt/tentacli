@@ -59,12 +59,45 @@ pub(crate) fn building(tile: u32, block: u16) -> Vec<u8> {
 }
 
 pub(crate) fn unit_data(saved: bool, payload: Option<Vec<u8>>) -> Vec<u8> {
-    unit_state(saved, payload, None, u32::MAX, 0, 12)
+    let payloads = payload.map(|unit| {
+        let mut bytes = vec![1, 0, 3]; // Present, unit payload, UnitEntity
+        bytes.extend(unit);
+        vec![bytes]
+    });
+    unit_state(saved, payloads, None, u32::MAX, 0, 12)
+}
+
+pub(crate) fn carrier(id: u32, payloads: Vec<Vec<u8>>) -> Vec<u8> {
+    let mut row = id.to_be_bytes().to_vec();
+    row.push(5); // PayloadUnit
+    row.extend(unit_state(false, Some(payloads), None, u32::MAX, 0, 0));
+    entities(&[row])
+}
+
+pub(crate) fn building_payload(block: u16) -> Vec<u8> {
+    let mut bytes = vec![1, 1]; // Present, BuildPayload
+    bytes.extend(block.to_be_bytes());
+    bytes.push(1); // Building save revision
+    bytes.extend(80f32.to_be_bytes());
+    bytes.extend([0x83, 1, 3, 1, 9]); // Rotation 3, team, version, enabled, items
+    bytes.extend(1u16.to_be_bytes());
+    bytes.extend(1u16.to_be_bytes()); // Lead
+    bytes.extend(4i32.to_be_bytes());
+    bytes.extend([255, 255]); // Efficiencies
+    bytes
+}
+
+pub(crate) fn drop_payload(id: u32, x: f32, y: f32) -> Vec<u8> {
+    let mut bytes = vec![2]; // TypeIO unit reference
+    bytes.extend(id.to_be_bytes());
+    bytes.extend(x.to_be_bytes());
+    bytes.extend(y.to_be_bytes());
+    frame(Opcode::PAYLOAD_DROPPED, &bytes)
 }
 
 fn unit_state(
     saved: bool,
-    payload: Option<Vec<u8>>,
+    payloads: Option<Vec<Vec<u8>>>,
     host: Option<u32>,
     target: u32,
     item: i16,
@@ -91,10 +124,11 @@ fn unit_state(
     bytes.push(0); // Not firing
     bytes.extend(target.to_be_bytes()); // Point2.pack or -1
     bytes.push(0); // No mounts
-    if let Some(payload) = payload {
-        bytes.extend(1u32.to_be_bytes());
-        bytes.extend([1, 0, 3]); // Present, unit payload, UnitEntity
-        bytes.extend(payload);
+    if let Some(payloads) = payloads {
+        bytes.extend((payloads.len() as u32).to_be_bytes());
+        for payload in payloads {
+            bytes.extend(payload);
+        }
     }
     bytes.extend(0i32.to_be_bytes()); // Build queue
     bytes.extend(90f32.to_be_bytes()); // Rotation

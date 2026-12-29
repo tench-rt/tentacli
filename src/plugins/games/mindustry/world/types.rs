@@ -2,6 +2,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::Terrain;
+use crate::plugins::games::mindustry::payload::Drops;
 
 #[derive(Default)]
 pub struct World {
@@ -14,6 +15,8 @@ pub struct World {
     // NetClient.removed is scoped to the current map. An unreliable packet may
     // still mention a sync ID after the reliable removal has already arrived.
     pub retired: BTreeSet<u32>,
+    // Drop attempts awaiting a new carrier or building snapshot on this map.
+    pub drops: Drops,
     // Index centers once. State snapshots arrive even on maps with thousands of buildings.
     pub cores: BTreeSet<u64>,
     pub logistics: BTreeSet<u64>,
