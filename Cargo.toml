@@ -1,6 +1,6 @@
 [package]
 name = "tentacli"
-version = "16.0.0"
+version = "17.0.0"
 edition = "2024"
 authors = ["Sergio Ivanuzzo <sergio.ivanuzzo@gmail.com>"]
 description = "Framework for building extensible network protocol clients via modular plugins."
