@@ -4,6 +4,7 @@
     feature = "barony",
     feature = "cs16",
     feature = "mindustry",
+    feature = "necesse",
     feature = "oa",
     feature = "terraria",
     feature = "tes3mp",
@@ -18,6 +19,8 @@ pub mod barony;
 pub mod cs16;
 #[cfg(feature = "mindustry")]
 pub mod mindustry;
+#[cfg(feature = "necesse")]
+pub mod necesse;
 #[cfg(feature = "oa")]
 pub mod openarena;
 #[cfg(feature = "terraria")]

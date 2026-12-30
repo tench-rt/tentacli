@@ -511,6 +511,7 @@ impl History {
             feature = "barony",
             feature = "cs16",
             feature = "mindustry",
+            feature = "necesse",
             feature = "terraria",
             feature = "tes3mp",
             feature = "windward",

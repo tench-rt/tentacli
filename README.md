@@ -51,6 +51,12 @@ Tentacli is a Rust framework for exploring game network protocols. It connects t
       <td><a href="src/plugins/games/mindustry/connection.toml">One&nbsp;player&nbsp;slot</a></td>
     </tr>
     <tr>
+      <td><a href="src/plugins/games/necesse/"><strong>Necesse</strong></a></td>
+      <td>1.4.1&nbsp;(27470417)</td>
+      <td>UDP</td>
+      <td><a href="src/plugins/games/necesse/connection.toml">One&nbsp;slot&nbsp;at&nbsp;spawn</a></td>
+    </tr>
+    <tr>
       <td><a href="src/plugins/games/terraria/"><strong>Terraria</strong></a></td>
       <td>PC&nbsp;1.4.6.2&nbsp;(329)</td>
       <td>TCP</td>
