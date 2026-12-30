@@ -26,6 +26,21 @@ use crate::plugins::games::cs16 as game;
     ))
 ))]
 use crate::plugins::games::mindustry as game;
+#[cfg(all(
+    feature = "necesse",
+    not(any(
+        feature = "uo",
+        feature = "wow-wotlk",
+        feature = "oa",
+        feature = "barony",
+        feature = "mindustry",
+        feature = "terraria",
+        feature = "tes3mp",
+        feature = "cs16",
+        feature = "windward"
+    ))
+))]
+use crate::plugins::games::necesse as game;
 #[cfg(all(feature = "oa", not(any(feature = "uo", feature = "wow-wotlk"))))]
 use crate::plugins::games::openarena as game;
 #[cfg(all(
@@ -90,6 +105,8 @@ mod settings;
 
 #[cfg(feature = "mindustry")]
 mod mindustry;
+#[cfg(feature = "necesse")]
+mod necesse;
 #[cfg(feature = "terraria")]
 mod terraria;
 #[cfg(feature = "tes3mp")]
@@ -107,6 +124,7 @@ fn id_field() -> &'static str {
         "entity_id"
     } else if cfg!(any(
         feature = "mindustry",
+        feature = "necesse",
         feature = "terraria",
         feature = "cs16",
         feature = "tes3mp",

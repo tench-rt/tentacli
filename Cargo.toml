@@ -84,6 +84,7 @@ default-dbg = ["wow-wotlk", "dbg-ui"]
 barony = []
 cs16 = ["dep:bzip2", "dep:crc32fast", "dep:libloading", "dep:md-5", "rand"] # Counter-Strike 1.6, GoldSrc protocol 48
 mindustry = ["flate2", "dep:crc32fast", "dep:lz4_flex", "dep:cesu8", "rand"] # Mindustry
+necesse = ["rand", "dep:tempfile"] # Necesse 1.4.1, vanilla UDP
 oa = ["rand", "dep:md4", "dep:zip", "flate2"] # OpenArena
 terraria = ["flate2", "dep:half"] # Terraria PC
 tes3mp = ["dep:crc32fast", "rand"] # Morrowind multiplayer, TES3MP 0.8.1

@@ -90,6 +90,15 @@ cfg_if! {
 }
 
 cfg_if! {
+    if #[cfg(feature = "necesse")] {
+        use crate::plugins::games::necesse;
+
+        register_plugin!(necesse::NecessePlugin, dyn NetworkPlugin);
+        register_plugin!(necesse::Processors, dyn ProcessorPlugin);
+    }
+}
+
+cfg_if! {
     if #[cfg(feature = "oa")] {
         use crate::plugins::games::openarena;
 
@@ -373,6 +382,7 @@ impl Client {
         println!("  - barony     : {}", cfg!(feature = "barony"));
         println!("  - cs16       : {}", cfg!(feature = "cs16"));
         println!("  - mindustry  : {}", cfg!(feature = "mindustry"));
+        println!("  - necesse    : {}", cfg!(feature = "necesse"));
         println!("  - oa         : {}", cfg!(feature = "oa"));
         println!("  - terraria   : {}", cfg!(feature = "terraria"));
         println!("  - tes3mp     : {}", cfg!(feature = "tes3mp"));

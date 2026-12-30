@@ -1,0 +1,9 @@
+# Vanilla Necesse 1.4.1 (build 27470417). Uses a dedicated player slot.
+# Set NECESSE_SERVER_PASSWORD in the environment for a private server.
+[connection]
+host = "127.0.0.1:14159"
+name = "Tentacli"
+# A random local identity is saved per server and name in the user's
+# tentacli/necesse data directory. Keep it separate from a playable character.
+# To keep that identity elsewhere, specify a private writable file.
+# identity_file = "/path/to/observer.id"

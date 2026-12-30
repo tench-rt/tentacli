@@ -19,10 +19,11 @@ jobs:
           - oa,tui
           - cs16,tui,replay
           - mindustry,tui,replay
+          - necesse,tui,replay
           - terraria,tui,replay
           - tes3mp,tui,replay
           - windward,tui,replay
-          - wow-wotlk,uo,oa,barony,cs16,mindustry,terraria,tes3mp,windward,tui
+          - wow-wotlk,uo,oa,barony,cs16,mindustry,necesse,terraria,tes3mp,windward,tui
 
     steps:
       - uses: actions/checkout@v6
